@@ -12,9 +12,9 @@ export const options = {
     scenarios: {
         booking_test: {
             executor: 'shared-iterations',
-            vus: 2000,          // 2,000 Concurrent Virtual Users
-            iterations: 100000, // Exactly 100,000 requests to match our 100,000 users
-            maxDuration: '5m',
+            vus: 2000,          // số lượng VU ảo chạy đồng thời
+            iterations: 100000, // tổng số request phát ra
+            maxDuration: '5m', // thời gian tối đa trước khi ngắt
         },
     },
 };
