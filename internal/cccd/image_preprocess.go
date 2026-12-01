@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"image"
 	"image/color"
-	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
 	"math"
@@ -14,12 +13,12 @@ import (
 	"strings"
 
 	"github.com/hskvinh/backend/internal/cccd/entities"
+	"github.com/hskvinh/backend/internal/cccd/preprocess"
 )
 
 var allowedMagicMimes = map[string]bool{
 	"image/jpeg": true,
 	"image/png":  true,
-	"image/gif":  true,
 }
 
 // NormalizeImageMimeType maps non-standard or extension-like JPEG MIME strings
@@ -31,8 +30,6 @@ func NormalizeImageMimeType(mime string) string {
 		return "image/jpeg"
 	case "image/png", ".png", "png":
 		return "image/png"
-	case "image/gif", ".gif", "gif":
-		return "image/gif"
 	default:
 		return trimmed
 	}
@@ -40,7 +37,7 @@ func NormalizeImageMimeType(mime string) string {
 
 // ValidateImageMagicBytes inspects the first 512 bytes via http.DetectContentType
 // and validates structural image headers via image.DecodeConfig.
-// Strictly permits image/jpeg, image/png, and image/gif; rejects spoofed extensions.
+// Strictly permits image/jpeg and image/png; rejects spoofed extensions.
 func ValidateImageMagicBytes(raw []byte) (string, image.Config, error) {
 	if len(raw) == 0 {
 		return "", image.Config{}, NewPipelineError(ErrCodeInvalidParams, "Thiếu file ảnh trong request")
@@ -53,7 +50,7 @@ func ValidateImageMagicBytes(raw []byte) (string, image.Config, error) {
 	if !allowedMagicMimes[detectedMime] {
 		return "", image.Config{}, NewPipelineError(
 			ErrCodeInvalidImage,
-			fmt.Sprintf("File gửi lên không phải là ảnh hợp lệ (magic-byte MIME: %s); chỉ chấp nhận JPEG, PNG, GIF", detectedMime),
+			fmt.Sprintf("File gửi lên không phải là ảnh hợp lệ (magic-byte MIME: %s); chỉ chấp nhận JPEG, PNG", detectedMime),
 		)
 	}
 
@@ -64,7 +61,7 @@ func ValidateImageMagicBytes(raw []byte) (string, image.Config, error) {
 		}
 		return "", image.Config{}, NewPipelineError(ErrCodeBadImageData, "File ảnh bị hỏng hoặc định dạng không được hỗ trợ", cfgErr)
 	}
-	if formatName != "jpeg" && formatName != "png" && formatName != "gif" {
+	if formatName != "jpeg" && formatName != "png" {
 		return "", image.Config{}, NewPipelineError(ErrCodeInvalidImage, "Định dạng ảnh không được hỗ trợ")
 	}
 	if imgCfg.Width <= 0 || imgCfg.Height <= 0 || int64(imgCfg.Width)*int64(imgCfg.Height) > 40_000_000 {
@@ -107,7 +104,42 @@ func PrepareImage(raw []byte, cfg Config) (entities.PreparedImage, error) {
 		)
 	}
 
-	warnings := computeQualityWarnings(img, cfg)
+	if cfg.EnableExifOrientation {
+		img = preprocess.AutoOrient(img, raw)
+	}
+
+	if cfg.EnableCardCropDeskew {
+		img = preprocess.CropAndDeskew(img)
+	}
+
+	// Measure original capture quality metrics before enhancement alters contrast/sharpness.
+	brightnessMean, sharpnessVar := computeQualityMetrics(img)
+	if cfg.HardRejectMinBrightness > 0 && brightnessMean < cfg.HardRejectMinBrightness {
+		return entities.PreparedImage{}, NewPipelineError(ErrCodeBadImageData, "Ảnh quá tối, không thể nhận diện thông tin trên thẻ. Vui lòng chụp lại nơi đủ sáng")
+	}
+	if cfg.HardRejectMaxBrightness > 0 && brightnessMean > cfg.HardRejectMaxBrightness {
+		return entities.PreparedImage{}, NewPipelineError(ErrCodeBadImageData, "Ảnh bị lóa/cháy sáng hoàn toàn, không thể nhận diện thông tin. Vui lòng chụp lại")
+	}
+	if cfg.HardRejectMinSharpness > 0 && sharpnessVar < cfg.HardRejectMinSharpness {
+		return entities.PreparedImage{}, NewPipelineError(ErrCodeBadImageData, "Ảnh quá mờ hoặc không rõ chi tiết, vui lòng chụp lại rõ nét hơn")
+	}
+	warnings := buildQualityWarnings(brightnessMean, sharpnessVar, cfg)
+
+	// Apply enhancement conditionally only when the photo is dim, overexposed, or soft.
+	if cfg.EnableEnhancement && (brightnessMean < 95.0 || brightnessMean > 185.0 || sharpnessVar < 120.0) {
+		opts := preprocess.DefaultEnhanceOptions()
+		if cfg.CLAHEClipLimit > 0 {
+			opts.CLAHEClip = cfg.CLAHEClipLimit
+		}
+		if cfg.SharpenAmount >= 0 {
+			opts.SharpenAmount = cfg.SharpenAmount
+		}
+		img = preprocess.Enhance(img, opts)
+	}
+
+	bounds = img.Bounds()
+	w = bounds.Dx()
+	h = bounds.Dy()
 
 	longest := w
 	if h > longest {
@@ -142,7 +174,7 @@ func PrepareImage(raw []byte, cfg Config) (entities.PreparedImage, error) {
 	}, nil
 }
 
-func computeQualityWarnings(img image.Image, cfg Config) []string {
+func computeQualityMetrics(img image.Image) (brightnessMean float64, sharpnessVar float64) {
 	bounds := img.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()
 
@@ -174,7 +206,7 @@ func computeQualityWarnings(img image.Image, cfg Config) []string {
 	}
 
 	totalPixels := float64(thumbW * thumbH)
-	brightnessMean := sumLuma / totalPixels
+	brightnessMean = sumLuma / totalPixels
 
 	// Compute 3x3 Laplacian/edge magnitude variance (analogous to Pillow FIND_EDGES variance)
 	var edgeSum, edgeSqSum float64
@@ -197,12 +229,14 @@ func computeQualityWarnings(img image.Image, cfg Config) []string {
 		}
 	}
 
-	var sharpnessVar float64
 	if edgeCount > 0 {
 		meanEdge := edgeSum / float64(edgeCount)
 		sharpnessVar = (edgeSqSum / float64(edgeCount)) - (meanEdge * meanEdge)
 	}
+	return brightnessMean, sharpnessVar
+}
 
+func buildQualityWarnings(brightnessMean, sharpnessVar float64, cfg Config) []string {
 	warnings := []string{}
 	if cfg.MinSharpness > 0 && sharpnessVar < cfg.MinSharpness {
 		warnings = append(warnings, "Ảnh có thể bị mờ, nên chụp lại nếu kết quả sai")

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"image"
-	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
@@ -28,11 +27,10 @@ const (
 var allowedUploadMimes = map[string]bool{
 	"image/jpeg": true,
 	"image/png":  true,
-	"image/gif":  true,
 }
 
 // ValidateUploadedImageBytes inspects the first 512 bytes via http.DetectContentType
-// and validates the image header via image.DecodeConfig. Strictly permits JPEG, PNG, and GIF.
+// and validates the image header via image.DecodeConfig. Strictly permits JPEG and PNG.
 func ValidateUploadedImageBytes(raw []byte) (string, error) {
 	if len(raw) == 0 {
 		return "", fmt.Errorf("file ảnh trống")
@@ -43,14 +41,14 @@ func ValidateUploadedImageBytes(raw []byte) (string, error) {
 	}
 	detectedMime := http.DetectContentType(raw[:sniffLen])
 	if !allowedUploadMimes[detectedMime] {
-		return "", fmt.Errorf("file tải lên không phải ảnh hợp lệ (magic-byte MIME: %s); chỉ chấp nhận JPEG, PNG, GIF", detectedMime)
+		return "", fmt.Errorf("file tải lên không phải ảnh hợp lệ (magic-byte MIME: %s); chỉ chấp nhận JPEG, PNG", detectedMime)
 	}
 
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
 		return "", fmt.Errorf("cấu trúc header ảnh không hợp lệ hoặc bị hỏng")
 	}
-	if format != "jpeg" && format != "png" && format != "gif" {
+	if format != "jpeg" && format != "png" {
 		return "", fmt.Errorf("định dạng ảnh %s không được hỗ trợ", format)
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > MaxImagePixels {
@@ -79,7 +77,7 @@ func NewUploadHandler(wp *worker.WorkerPool, _ ...string) *UploadHandler {
 // @Accept mpfd
 // @Produce json
 // @Security BearerAuth
-// @Param image formData file true "Ảnh CCCD/CMND (.jpg, .jpeg, .png, .gif)"
+// @Param image formData file true "Ảnh CCCD/CMND (.jpg, .jpeg, .png)"
 // @Success 202 {object} map[string]interface{} "Tiếp nhận tác vụ thành công"
 // @Failure 400 {object} map[string]interface{} "File giả mạo, không hợp lệ hoặc quá dung lượng"
 // @Failure 401 {object} map[string]interface{} "Chưa xác thực"
@@ -104,8 +102,8 @@ func (h *UploadHandler) Upload(c *gin.Context) {
 
 	// 3. Fast validation: extension check
 	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
-	if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".gif" {
-		utils.BadRequest(c, "Định dạng file không được hỗ trợ (chỉ chấp nhận .jpg, .jpeg, .png, .gif)")
+	if ext != ".jpg" && ext != ".jpeg" && ext != ".png" {
+		utils.BadRequest(c, "Định dạng file không được hỗ trợ (chỉ chấp nhận .jpg, .jpeg, .png)")
 		return
 	}
 

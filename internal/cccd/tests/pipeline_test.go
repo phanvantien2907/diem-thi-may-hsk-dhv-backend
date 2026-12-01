@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -1059,5 +1060,61 @@ func TestHandler_ExtractEndpoint_AcceptsUppercaseJPG(t *testing.T) {
 	}
 	if !env.Success || env.Data.ErrorCode != 0 {
 		t.Fatalf("expected success with errorCode=0 for .JPG extract, got %s", w.Body.String())
+	}
+}
+
+func TestPrepareImage_ExifAutoOrient(t *testing.T) {
+	baseJPEG := makeJPEGBytes(t, 640, 400)
+	// Inject minimal APP1 EXIF Orientation=6 (90 CW)
+	tiff := make([]byte, 26)
+	copy(tiff[0:2], "II")
+	binary.LittleEndian.PutUint16(tiff[2:4], 0x002A)
+	binary.LittleEndian.PutUint32(tiff[4:8], 8)
+	binary.LittleEndian.PutUint16(tiff[8:10], 1)
+	binary.LittleEndian.PutUint16(tiff[10:12], 0x0112)
+	binary.LittleEndian.PutUint16(tiff[12:14], 3)
+	binary.LittleEndian.PutUint32(tiff[14:18], 1)
+	binary.LittleEndian.PutUint16(tiff[18:20], 6)
+	app1 := append([]byte("Exif\x00\x00"), tiff...)
+
+	var exifJPEG bytes.Buffer
+	exifJPEG.Write(baseJPEG[:2])
+	exifJPEG.Write([]byte{0xFF, 0xE1})
+	_ = binary.Write(&exifJPEG, binary.BigEndian, uint16(len(app1)+2))
+	exifJPEG.Write(app1)
+	exifJPEG.Write(baseJPEG[2:])
+
+	cfg := testConfig()
+	cfg.EnableCardCropDeskew = false
+	prepared, err := cccd.PrepareImage(exifJPEG.Bytes(), cfg)
+	if err != nil {
+		t.Fatalf("PrepareImage failed: %v", err)
+	}
+	if prepared.Width != 400 || prepared.Height != 640 {
+		t.Fatalf("expected EXIF orientation 6 to swap 640x400 to 400x640, got %dx%d", prepared.Width, prepared.Height)
+	}
+}
+
+func TestPrepareImage_HardRejectSavesGeminiTokens(t *testing.T) {
+	svc, ex := makeService(testConfig(), rawCCCDFront())
+
+	// Pitch-black image should be rejected before calling Gemini
+	black := image.NewRGBA(image.Rect(0, 0, 300, 200))
+	for y := 0; y < 200; y++ {
+		for x := 0; x < 300; x++ {
+			black.SetRGBA(x, y, color.RGBA{R: 2, G: 2, B: 2, A: 255})
+		}
+	}
+	var blackBuf bytes.Buffer
+	if err := jpeg.Encode(&blackBuf, black, nil); err != nil {
+		t.Fatalf("jpeg.Encode black: %v", err)
+	}
+
+	resp := svc.Process(context.Background(), blackBuf.Bytes(), "")
+	if resp.ErrorCode != int(cccd.ErrCodeBadImageData) {
+		t.Fatalf("expected ErrCodeBadImageData for pitch-black image, got %d (%s)", resp.ErrorCode, resp.ErrorMessage)
+	}
+	if len(ex.calls) != 0 {
+		t.Fatalf("expected 0 Gemini calls for rejected image, got %d", len(ex.calls))
 	}
 }
