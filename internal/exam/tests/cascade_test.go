@@ -18,7 +18,7 @@ func cascadePeriodRow(id int64, status enum.ExamPeriodStatus, start, end, regSta
 	return sqlmock.NewRows(periodRowColumns).AddRow(
 		id, "Đợt thi tháng 6", "HSK-2026-06", nil, nil,
 		start, end, regStart, regDeadline,
-		status, nil, 0, now, now,
+		status, nil, 0, now, now, 1,
 		valid+1, valid, regs,
 	)
 }
@@ -29,7 +29,7 @@ func cascadePeriodOnlyRow(id int64, status enum.ExamPeriodStatus, start, end, re
 	return sqlmock.NewRows(periodOnlyColumns).AddRow(
 		id, "Đợt thi tháng 6", "HSK-2026-06", nil, nil,
 		start, end, regStart, regDeadline,
-		status, nil, 0, now, now,
+		status, nil, 0, now, now, 2,
 	)
 }
 
@@ -48,14 +48,14 @@ func TestAdminCompleteExamPeriod_CompletesOpenAndClosedSessions(t *testing.T) {
 		WithArgs(int64(11)).
 		WillReturnRows(cascadePeriodRow(11, enum.PeriodStatusRegistrationClosed, &start, &end, &regStart, &deadline, 2, 5))
 	mock.ExpectQuery(`UPDATE exam_periods(?: ep)?\s+SET exam_period_status = 'completed'`).
-		WithArgs(int64(11)).
+		WithArgs(int64(11), 1).
 		WillReturnRows(cascadePeriodOnlyRow(11, enum.PeriodStatusCompleted, &start, &end, &regStart, &deadline))
 	mock.ExpectExec(`UPDATE exam_sessions\s+SET exam_session_status = 'completed'`).
 		WithArgs(int64(11)).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectCommit()
 
-	got, err := svc.AdminCompleteExamPeriod(context.Background(), 11, 42)
+	got, err := svc.AdminCompleteExamPeriod(context.Background(), 11, 42, 1)
 	if err != nil {
 		t.Fatalf("AdminCompleteExamPeriod() error = %v", err)
 	}
@@ -83,7 +83,7 @@ func TestAdminCompleteExamPeriod_RejectsDraftPeriod(t *testing.T) {
 		WillReturnRows(cascadePeriodRow(11, enum.PeriodStatusDraft, &start, &end, &regStart, &deadline, 1, 0))
 	mock.ExpectRollback()
 
-	if _, err := svc.AdminCompleteExamPeriod(context.Background(), 11, 42); !exam.IsInvalidStateTransition(err) {
+	if _, err := svc.AdminCompleteExamPeriod(context.Background(), 11, 42, 1); !exam.IsInvalidStateTransition(err) {
 		t.Fatalf("error = %v, want InvalidStateTransitionError", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -106,14 +106,14 @@ func TestAdminUnpublishExamPeriod_CancelsScheduledSessions(t *testing.T) {
 		WithArgs(int64(11)).
 		WillReturnRows(cascadePeriodRow(11, enum.PeriodStatusPublished, &start, &end, &regStart, &deadline, 2, 0))
 	mock.ExpectQuery(`UPDATE exam_periods(?: ep)?\s+SET exam_period_status = 'draft'`).
-		WithArgs(int64(11)).
+		WithArgs(int64(11), 1).
 		WillReturnRows(cascadePeriodOnlyRow(11, enum.PeriodStatusDraft, &start, &end, &regStart, &deadline))
 	mock.ExpectExec(`UPDATE exam_sessions\s+SET exam_session_status = 'draft', exam_session_publish_at = NULL`).
 		WithArgs(int64(11)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
-	got, err := svc.AdminUnpublishExamPeriod(context.Background(), 11, 42)
+	got, err := svc.AdminUnpublishExamPeriod(context.Background(), 11, 42, 1)
 	if err != nil {
 		t.Fatalf("AdminUnpublishExamPeriod() error = %v", err)
 	}
@@ -141,7 +141,7 @@ func TestAdminCancelExamPeriod_RefundsRegistrations(t *testing.T) {
 		WithArgs(int64(11)).
 		WillReturnRows(cascadePeriodRow(11, enum.PeriodStatusRegistrationOpen, &start, &end, &regStart, &deadline, 2, 4))
 	mock.ExpectQuery(`UPDATE exam_periods(?: ep)?\s+SET exam_period_status = 'cancelled'`).
-		WithArgs(int64(11)).
+		WithArgs(int64(11), 1).
 		WillReturnRows(cascadePeriodOnlyRow(11, enum.PeriodStatusCancelled, &start, &end, &regStart, &deadline))
 	mock.ExpectExec(`UPDATE exam_sessions\s+SET exam_session_status = 'cancelled'`).
 		WithArgs(int64(11)).
@@ -160,6 +160,7 @@ func TestAdminCancelExamPeriod_RefundsRegistrations(t *testing.T) {
 	got, err := svc.AdminCancelExamPeriod(context.Background(), 11, 42, examreq.CancelPeriodRequestDTO{
 		Reason:     "Bão lũ, không thể tổ chức thi",
 		Resolution: "refund",
+		Version:    1,
 	})
 	if err != nil {
 		t.Fatalf("AdminCancelExamPeriod() error = %v", err)
@@ -188,7 +189,7 @@ func TestAdminCancelExamPeriod_TransfersRegistrations(t *testing.T) {
 		WithArgs(int64(11)).
 		WillReturnRows(cascadePeriodRow(11, enum.PeriodStatusRegistrationOpen, &start, &end, &regStart, &deadline, 2, 4))
 	mock.ExpectQuery(`UPDATE exam_periods(?: ep)?\s+SET exam_period_status = 'cancelled'`).
-		WithArgs(int64(11)).
+		WithArgs(int64(11), 1).
 		WillReturnRows(cascadePeriodOnlyRow(11, enum.PeriodStatusCancelled, &start, &end, &regStart, &deadline))
 	mock.ExpectExec(`UPDATE exam_sessions\s+SET exam_session_status = 'cancelled'`).
 		WithArgs(int64(11)).
@@ -211,6 +212,7 @@ func TestAdminCancelExamPeriod_TransfersRegistrations(t *testing.T) {
 		Reason:        "Sự cố phòng thi, chuyển sang ca khác",
 		Resolution:    "transfer",
 		TargetSession: 77,
+		Version:       1,
 	})
 	if err != nil {
 		t.Fatalf("AdminCancelExamPeriod() error = %v", err)
@@ -238,7 +240,7 @@ func TestAdminCancelExamPeriod_RejectsUnusableTargetSession(t *testing.T) {
 		WithArgs(int64(11)).
 		WillReturnRows(cascadePeriodRow(11, enum.PeriodStatusRegistrationOpen, &start, &end, &regStart, &deadline, 2, 4))
 	mock.ExpectQuery(`UPDATE exam_periods(?: ep)?\s+SET exam_period_status = 'cancelled'`).
-		WithArgs(int64(11)).
+		WithArgs(int64(11), 1).
 		WillReturnRows(cascadePeriodOnlyRow(11, enum.PeriodStatusCancelled, &start, &end, &regStart, &deadline))
 	mock.ExpectExec(`UPDATE exam_sessions\s+SET exam_session_status = 'cancelled'`).
 		WithArgs(int64(11)).
@@ -252,6 +254,7 @@ func TestAdminCancelExamPeriod_RejectsUnusableTargetSession(t *testing.T) {
 		Reason:        "Sự cố phòng thi, chuyển sang ca khác",
 		Resolution:    "transfer",
 		TargetSession: 77,
+		Version:       1,
 	})
 	if !exam.IsValidationError(err) {
 		t.Fatalf("error = %v, want ValidationError", err)
@@ -267,9 +270,9 @@ func TestAdminCancelExamPeriod_RequiresResolution(t *testing.T) {
 	svc, _ := newMockService(t)
 
 	for _, req := range []examreq.CancelPeriodRequestDTO{
-		{Reason: "Huỷ đợt thi vì bão"},
-		{Reason: "Huỷ đợt thi vì bão", Resolution: "cash"},
-		{Reason: "Huỷ đợt thi vì bão", Resolution: "transfer"},
+		{Reason: "Huỷ đợt thi vì bão", Version: 1},
+		{Reason: "Huỷ đợt thi vì bão", Resolution: "cash", Version: 1},
+		{Reason: "Huỷ đợt thi vì bão", Resolution: "transfer", Version: 1},
 	} {
 		if _, err := svc.AdminCancelExamPeriod(context.Background(), 11, 42, req); !exam.IsValidationError(err) {
 			t.Fatalf("resolution %q target %d error = %v, want ValidationError", req.Resolution, req.TargetSession, err)
@@ -296,11 +299,11 @@ func TestAdminRescheduleExamPeriod_KeepsStatusAndShiftsChildren(t *testing.T) {
 		WithArgs(int64(11)).
 		WillReturnRows(cascadePeriodRow(11, enum.PeriodStatusRegistrationOpen, &start, &end, &regStart, &deadline, 2, 4))
 	mock.ExpectQuery(`UPDATE exam_periods ep\s+SET exam_period_start_date`).
-		WithArgs(newStart, newEnd, nil, int64(11)).
+		WithArgs(newStart, newEnd, nil, int64(11), 1).
 		WillReturnRows(sqlmock.NewRows(periodOnlyColumns).AddRow(
 			11, "Đợt thi tháng 6", "HSK-2026-06", nil, nil,
 			&newStart, &newEnd, &regStart, &deadline,
-			enum.PeriodStatusRegistrationOpen, &start, 1, now, now,
+			enum.PeriodStatusRegistrationOpen, &start, 1, now, now, 2,
 		))
 	mock.ExpectExec(`UPDATE exam_sessions\s+SET exam_session_date = COALESCE`).
 		WithArgs(3, newStart, nil, int64(11)).
@@ -315,6 +318,7 @@ func TestAdminRescheduleExamPeriod_KeepsStatusAndShiftsChildren(t *testing.T) {
 		NewEndDate:   newEnd.Format("2006-01-02"),
 		DaysOffset:   3,
 		Reason:       "Mưa bão ảnh hưởng địa điểm thi",
+		Version:      1,
 	})
 	if err != nil {
 		t.Fatalf("AdminRescheduleExamPeriod() error = %v", err)
@@ -344,10 +348,10 @@ func TestAdminRescheduleExamPeriod_Validation(t *testing.T) {
 		name string
 		req  examreq.RescheduleExamPeriodRequestDTO
 	}{
-		{"missing reason", examreq.RescheduleExamPeriodRequestDTO{NewStartDate: "2026-07-01"}},
-		{"bad start date", examreq.RescheduleExamPeriodRequestDTO{NewStartDate: "01-07-2026", Reason: "Mưa bão lớn"}},
-		{"bad end date", examreq.RescheduleExamPeriodRequestDTO{NewStartDate: "2026-07-01", NewEndDate: "02/07/2026", Reason: "Mưa bão lớn"}},
-		{"bad deadline", examreq.RescheduleExamPeriodRequestDTO{NewStartDate: "2026-07-01", NewRegistrationDeadline: "tomorrow", Reason: "Mưa bão lớn"}},
+		{"missing reason", examreq.RescheduleExamPeriodRequestDTO{NewStartDate: "2026-07-01", Version: 1}},
+		{"bad start date", examreq.RescheduleExamPeriodRequestDTO{NewStartDate: "01-07-2026", Reason: "Mưa bão lớn", Version: 1}},
+		{"bad end date", examreq.RescheduleExamPeriodRequestDTO{NewStartDate: "2026-07-01", NewEndDate: "02/07/2026", Reason: "Mưa bão lớn", Version: 1}},
+		{"bad deadline", examreq.RescheduleExamPeriodRequestDTO{NewStartDate: "2026-07-01", NewRegistrationDeadline: "tomorrow", Reason: "Mưa bão lớn", Version: 1}},
 	}
 	for _, tc := range cases {
 		tc := tc
@@ -376,7 +380,8 @@ func TestAdminCloseRegistration_RejectsClosedPeriod(t *testing.T) {
 	mock.ExpectRollback()
 
 	if _, err := svc.AdminCloseRegistration(context.Background(), 11, 42, examreq.CloseRegistrationRequestDTO{
-		Reason: "Đã đủ hồ sơ",
+		Reason:  "Đã đủ hồ sơ",
+		Version: 1,
 	}); !exam.IsInvalidStateTransition(err) {
 		t.Fatalf("error = %v, want InvalidStateTransitionError", err)
 	}
@@ -400,14 +405,14 @@ func TestAdminPublishExamPeriod_CascadesToValidDraftSessions(t *testing.T) {
 		WithArgs(int64(11)).
 		WillReturnRows(cascadePeriodRow(11, enum.PeriodStatusDraft, &start, &end, &regStart, &deadline, 2, 0))
 	mock.ExpectQuery(`UPDATE exam_periods(?: ep)?\s+SET exam_period_status = 'published'`).
-		WithArgs(int64(11)).
+		WithArgs(int64(11), 1).
 		WillReturnRows(cascadePeriodOnlyRow(11, enum.PeriodStatusPublished, &start, &end, &regStart, &deadline))
 	mock.ExpectExec(`UPDATE exam_sessions\s+SET exam_session_status = CASE`).
 		WithArgs(int64(11)).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectCommit()
 
-	got, err := svc.AdminPublishExamPeriod(context.Background(), 11, 42)
+	got, err := svc.AdminPublishExamPeriod(context.Background(), 11, 42, 1)
 	if err != nil {
 		t.Fatalf("AdminPublishExamPeriod() error = %v", err)
 	}
@@ -435,7 +440,7 @@ func TestAdminPublishExamPeriod_RejectsPeriodWithNoValidSessions(t *testing.T) {
 		WillReturnRows(cascadePeriodRow(11, enum.PeriodStatusDraft, &start, &end, &regStart, &deadline, 0, 0))
 	mock.ExpectRollback()
 
-	_, err := svc.AdminPublishExamPeriod(context.Background(), 11, 42)
+	_, err := svc.AdminPublishExamPeriod(context.Background(), 11, 42, 1)
 	if !exam.IsInvalidStateTransition(err) {
 		t.Fatalf("error = %v, want InvalidStateTransitionError", err)
 	}
@@ -463,7 +468,7 @@ func TestAdminPublishExamPeriod_RejectsNonDraftPeriod(t *testing.T) {
 		WillReturnRows(cascadePeriodRow(11, enum.PeriodStatusRegistrationOpen, &start, &end, &regStart, &deadline, 2, 4))
 	mock.ExpectRollback()
 
-	if _, err := svc.AdminPublishExamPeriod(context.Background(), 11, 42); !exam.IsInvalidStateTransition(err) {
+	if _, err := svc.AdminPublishExamPeriod(context.Background(), 11, 42, 1); !exam.IsInvalidStateTransition(err) {
 		t.Fatalf("error = %v, want InvalidStateTransitionError", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {

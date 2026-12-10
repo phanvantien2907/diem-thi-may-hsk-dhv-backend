@@ -59,7 +59,7 @@ func TestHandlerIllegalTransitionReturns409WithCode(t *testing.T) {
 	mock.ExpectRollback()
 
 	h := exam.NewHandler(svc)
-	c, rec := newExamContext(http.MethodPost, "/api/v1/admin/exam-periods/11/publish", "11", "")
+	c, rec := newExamContext(http.MethodPost, "/api/v1/admin/exam-periods/11/publish", "11", `{"version":1}`)
 	h.AdminPublishExamPeriod(c)
 
 	if rec.Code != http.StatusConflict {
@@ -119,7 +119,7 @@ func TestHandlerNotFoundReturns404(t *testing.T) {
 	mock.ExpectRollback()
 
 	h := exam.NewHandler(svc)
-	c, rec := newExamContext(http.MethodPost, "/api/v1/admin/exam-periods/999/complete", "999", "")
+	c, rec := newExamContext(http.MethodPost, "/api/v1/admin/exam-periods/999/complete", "999", `{"version":1}`)
 	h.AdminCompleteExamPeriod(c)
 
 	if rec.Code != http.StatusNotFound {

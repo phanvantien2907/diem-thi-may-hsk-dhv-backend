@@ -22,4 +22,5 @@ type AdminDocumentResponseDTO struct {
 	WardID             *int64    `json:"ward_id"`
 	ProvinceID         *int64    `json:"province_id"`
 	AddressDetail      *string   `json:"address_detail"`
+	Version            int       `json:"version"`
 }

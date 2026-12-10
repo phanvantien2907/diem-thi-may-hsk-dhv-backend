@@ -17,6 +17,23 @@ func validFieldString(f response.FieldValueDTO) string {
 	return *f.Value
 }
 
+// ExtractionError carries the stable numeric pipeline error code plus the user-facing
+// Vietnamese message so the worker can forward the real reason (missing corners, blurry
+// image, ...) instead of collapsing every failure into a generic "service busy" message.
+type ExtractionError struct {
+	Code    int
+	Message string
+}
+
+// Error implements the error interface.
+func (e *ExtractionError) Error() string { return e.Message }
+
+// PipelineErrorCode exposes the numeric code to the worker (duck-typed to avoid an import cycle).
+func (e *ExtractionError) PipelineErrorCode() int { return e.Code }
+
+// PipelineErrorMessage exposes the Vietnamese message to the worker.
+func (e *ExtractionError) PipelineErrorMessage() string { return e.Message }
+
 // PipelineProcessor abstracts the full text extraction and cross-validation pipeline.
 type PipelineProcessor interface {
 	Process(ctx context.Context, imageBytes []byte, requestID string) *response.IdCardResponseDTO
@@ -45,7 +62,7 @@ func (e *PipelineOCREngine) ExtractText(ctx context.Context, imageBytes []byte) 
 		if msg == "" {
 			msg = fmt.Sprintf("trích xuất thất bại (mã %d)", resp.ErrorCode)
 		}
-		return nil, fmt.Errorf("%s", msg)
+		return nil, &ExtractionError{Code: resp.ErrorCode, Message: msg}
 	}
 
 	if len(resp.Data) == 0 {

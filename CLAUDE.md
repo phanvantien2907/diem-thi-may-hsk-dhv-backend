@@ -208,6 +208,24 @@ if err := tx.Commit(); err != nil {
 
 Audit logging inside a transaction passes `tx` to `auditSvc.Log(ctx, tx, ...)`. For standalone events, pass `nil`.
 
+### Optimistic locking (`version`) — migration 000027
+
+Every mutable table carries `version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1)`.
+Admin mutations of a single row must:
+
+1. Read the row with `SELECT ... FOR UPDATE` and compare `version` to the request value
+   (`assertXVersion`) -> `exception.ErrOptimisticLockConflict` on mismatch.
+2. Write `SET ..., version = version + 1 WHERE id = $n AND version = $m`.
+3. Map 0 rows / `sql.ErrNoRows` through `utils.DisambiguateZeroRows` (404 vs 409) and
+   `exception.IsOptimisticLockConflict` -> `utils.OptimisticLockConflict(c)` (HTTP 409,
+   `code: OPTIMISTIC_LOCK_CONFLICT`).
+
+Request DTOs use `Version int `json:"version" validate:"required,min=1"`` (or the shared
+`utils.VersionRequestDTO` for actions that previously had no body), bound with
+`utils.BindAndValidateVersion`. Response DTOs expose `version` so the admin UI can echo it.
+The trigger `fn_bump_version_if_unchanged()` bumps `version` for paths that update rows
+without writing `version` explicitly (webhooks, stored procedures, crons).
+
 ### Seat reservation and concurrency
 
 `registration.Service.ReserveSeat` uses `SELECT ... FOR UPDATE SKIP LOCKED` to atomically acquire the first available seat without races. This is the established pattern for claiming a shared resource.

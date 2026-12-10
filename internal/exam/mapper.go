@@ -50,6 +50,7 @@ func ToExamSessionResponseDTO(e ExamSessionEntity, st SessionState, now time.Tim
 		PublishAt:            e.ExamSessionPublishAt,
 		CheckInAt:            e.ExamSessionCheckInAt,
 		AvailableActions:     actionStrings(AvailableSessionActions(st, now)),
+		Version:              e.Version,
 	}
 }
 
@@ -61,6 +62,7 @@ func ToExamSeatResponseDTO(e ExamSeatEntity) response.ExamSeatResponseDTO {
 		Number:    e.ExamSeatNumber,
 		Status:    string(e.ExamSeatStatus),
 		HeldUntil: e.ExamSeatHeldUntil,
+		Version:   e.Version,
 	}
 }
 
@@ -97,6 +99,7 @@ func ToExamPeriodResponseDTO(e ExamPeriodEntity, st PeriodState, sessionCount in
 		SessionCount:         sessionCount,
 		Sessions:             sessions,
 		AvailableActions:     actionStrings(AvailablePeriodActions(st, now)),
+		Version:              e.Version,
 		CreatedAt:            e.ExamPeriodCreatedAt,
 		UpdatedAt:            e.ExamPeriodUpdatedAt,
 	}

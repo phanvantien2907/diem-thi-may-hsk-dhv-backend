@@ -13,6 +13,7 @@ type UpdateExamPeriodRequestDTO struct {
 	EndDate              *string `json:"end_date"              validate:"omitempty"` // YYYY-MM-DD
 	RegistrationStart    *string `json:"registration_start"    validate:"omitempty"` // RFC3339
 	RegistrationDeadline *string `json:"registration_deadline" validate:"omitempty"` // RFC3339
+	Version              int     `json:"version"               binding:"required,min=1" validate:"required,min=1"`
 }
 
 // HasScheduleChange reports whether the request touches any date or the registration window.

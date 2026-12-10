@@ -7,4 +7,5 @@ type RescheduleExamPeriodRequestDTO struct {
 	NewRegistrationDeadline string `json:"new_registration_deadline"`
 	DaysOffset              int    `json:"days_offset"`
 	Reason                  string `json:"reason" validate:"required,min=5,max=500"`
+	Version                 int    `json:"version" binding:"required,min=1" validate:"required,min=1"`
 }

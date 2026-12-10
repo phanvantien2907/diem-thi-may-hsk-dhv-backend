@@ -14,6 +14,7 @@ import (
 	"math/bits"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -344,6 +345,48 @@ func sanitizeWorkerError(err error, fallback string) string {
 	return raw
 }
 
+// codedPipelineError is implemented by pipeline errors that carry a stable numeric code and a
+// user-facing Vietnamese message (see worker.ExtractionError / cccd.PipelineError).
+type codedPipelineError interface {
+	error
+	PipelineErrorCode() int
+	PipelineErrorMessage() string
+}
+
+// failurePayload builds the ocr_failed event for an extraction error. Known pipeline errors keep
+// their real code + Vietnamese message (e.g. "Giấy tờ bị thiếu góc, vui lòng chụp đủ 4 góc");
+// unknown/transient errors fall back to the generic, user-safe message.
+func (wp *WorkerPool) failurePayload(task models.OCRTask, err error) models.OCREventPayload {
+	const safeMsg = "Dịch vụ bận, vui lòng thử lại hoặc nhập thủ công."
+
+	code := "API_UNAVAILABLE"
+	message := safeMsg
+	errorText := sanitizeWorkerError(err, safeMsg)
+
+	var coded codedPipelineError
+	if errors.As(err, &coded) && coded.PipelineErrorCode() > 0 {
+		code = strconv.Itoa(coded.PipelineErrorCode())
+		if msg := strings.TrimSpace(coded.PipelineErrorMessage()); msg != "" {
+			message = msg
+			errorText = msg
+		}
+	}
+
+	return models.OCREventPayload{
+		Event:     "ocr_failed",
+		RequestID: task.TaskID,
+		TaskID:    task.TaskID,
+		AccountID: task.UserID,
+		UserID:    task.UserID,
+		Status:    models.StatusFailed,
+		Progress:  0,
+		ErrorCode: code,
+		Message:   message,
+		Error:     errorText,
+		Timestamp: time.Now().UTC(),
+	}
+}
+
 func (wp *WorkerPool) processTask(ctx context.Context, task models.OCRTask) {
 	// Zero-Disk Policy: clear in-memory image buffer immediately when worker finishes
 	defer func() {
@@ -489,20 +532,7 @@ func (wp *WorkerPool) processTask(ctx context.Context, task models.OCRTask) {
 			return
 		}
 		log.Printf("[ocr_worker] task %s failed: %v", task.TaskID, err)
-		const safeMsg = "Dịch vụ bận, vui lòng thử lại hoặc nhập thủ công."
-		wp.emitEvent(models.OCREventPayload{
-			Event:     "ocr_failed",
-			RequestID: task.TaskID,
-			TaskID:    task.TaskID,
-			AccountID: task.UserID,
-			UserID:    task.UserID,
-			Status:    models.StatusFailed,
-			Progress:  0,
-			ErrorCode: "API_UNAVAILABLE",
-			Message:   safeMsg,
-			Error:     sanitizeWorkerError(err, safeMsg),
-			Timestamp: time.Now().UTC(),
-		})
+		wp.emitEvent(wp.failurePayload(task, err))
 		return
 	}
 

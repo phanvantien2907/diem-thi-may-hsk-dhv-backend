@@ -9,6 +9,7 @@ type WardEntity struct {
 	WardCode       string
 	WardName       string
 	WardType       enum.WardType
+	Version        int
 }
 
 // WardCoverageEntity extends WardEntity with delivery coverage flags.

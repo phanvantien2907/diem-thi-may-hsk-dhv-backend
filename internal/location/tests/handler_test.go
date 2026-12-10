@@ -34,9 +34,9 @@ func setupHandlerTest(t *testing.T) (*gin.Engine, sqlmock.Sqlmock) {
 func TestHandler_ListProvinces(t *testing.T) {
 	r, mock := setupHandlerTest(t)
 
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT province_id, province_code, province_name FROM provinces WHERE province_is_deleted = FALSE ORDER BY province_name ASC`)).
-		WillReturnRows(sqlmock.NewRows([]string{"province_id", "province_code", "province_name"}).
-			AddRow(1, "01", "Hà Nội"))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT province_id, province_code, province_name, version FROM provinces WHERE province_is_deleted = FALSE ORDER BY province_name ASC`)).
+		WillReturnRows(sqlmock.NewRows([]string{"province_id", "province_code", "province_name", "version"}).
+			AddRow(1, "01", "Hà Nội", 1))
 
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/locations/provinces", nil)

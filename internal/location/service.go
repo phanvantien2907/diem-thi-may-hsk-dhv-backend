@@ -12,10 +12,15 @@ import (
 	auditdto "github.com/hskvinh/backend/internal/audit/dto/request"
 	auditenum "github.com/hskvinh/backend/internal/audit/enum"
 	"github.com/hskvinh/backend/internal/cache"
+	"github.com/hskvinh/backend/internal/exception"
 	locreq "github.com/hskvinh/backend/internal/location/dto/request"
 	"github.com/hskvinh/backend/internal/location/dto/response"
 	"github.com/hskvinh/backend/internal/location/entities"
+	"github.com/hskvinh/backend/internal/utils"
 )
+
+// ErrWardNotFound is returned when the requested ward does not exist or has been soft-deleted.
+var ErrWardNotFound = errors.New("xã/phường không tồn tại")
 
 const (
 	cacheKeyProvinces = "hsk:loc:provinces"
@@ -62,7 +67,7 @@ func (s *Service) ListProvinces(ctx context.Context) ([]response.ProvinceRespons
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT province_id, province_code, province_name
+		SELECT province_id, province_code, province_name, version
 		FROM provinces
 		WHERE province_is_deleted = FALSE
 		ORDER BY province_name ASC`)
@@ -74,7 +79,7 @@ func (s *Service) ListProvinces(ctx context.Context) ([]response.ProvinceRespons
 	var list []response.ProvinceResponseDTO
 	for rows.Next() {
 		var e entities.ProvinceEntity
-		if err := rows.Scan(&e.ProvinceID, &e.ProvinceCode, &e.ProvinceName); err != nil {
+		if err := rows.Scan(&e.ProvinceID, &e.ProvinceCode, &e.ProvinceName, &e.Version); err != nil {
 			return nil, fmt.Errorf("location: quét dữ liệu tỉnh thất bại: %w", err)
 		}
 		list = append(list, ToProvinceResponseDTO(e))
@@ -101,7 +106,7 @@ func (s *Service) ListWards(ctx context.Context, provinceID int64) ([]response.W
 	}
 
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT ward_id, ward_province_id, ward_code, ward_name, ward_type
+		SELECT ward_id, ward_province_id, ward_code, ward_name, ward_type, version
 		FROM wards
 		WHERE ward_province_id = $1 AND ward_is_deleted = FALSE
 		ORDER BY ward_name ASC`, provinceID)
@@ -114,7 +119,7 @@ func (s *Service) ListWards(ctx context.Context, provinceID int64) ([]response.W
 	for rows.Next() {
 		var e entities.WardEntity
 		if err := rows.Scan(
-			&e.WardID, &e.WardProvinceID, &e.WardCode, &e.WardName, &e.WardType,
+			&e.WardID, &e.WardProvinceID, &e.WardCode, &e.WardName, &e.WardType, &e.Version,
 		); err != nil {
 			return nil, fmt.Errorf("location: quét dữ liệu xã/phường thất bại: %w", err)
 		}
@@ -212,6 +217,13 @@ func (s *Service) StatsCandidatesByProvince(ctx context.Context) ([]response.Pro
 // then soft-deletes the source ward. This handles administrative merges after
 // the 7/2025 administrative reform.
 func (s *Service) MergeWard(ctx context.Context, actorAccountID, sourceWardID int64, req locreq.MergeWardRequestDTO) error {
+	if req.Version < 1 {
+		return errors.New(exception.MsgInvalidVersion)
+	}
+	if sourceWardID == req.TargetWardID {
+		return errors.New("xã/phường nguồn và đích không được trùng nhau")
+	}
+
 	// Validate target ward exists
 	var targetName string
 	err := s.db.QueryRowContext(ctx,
@@ -224,32 +236,33 @@ func (s *Service) MergeWard(ctx context.Context, actorAccountID, sourceWardID in
 		return fmt.Errorf("location: kiểm tra xã/phường đích thất bại: %w", err)
 	}
 
-	// Validate source ward exists
-	var sourceName string
-	err = s.db.QueryRowContext(ctx,
-		`SELECT ward_name FROM wards WHERE ward_id = $1 AND ward_is_deleted = FALSE`,
-		sourceWardID).Scan(&sourceName)
-	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("xã/phường nguồn không tồn tại")
-	}
-	if err != nil {
-		return fmt.Errorf("location: kiểm tra xã/phường nguồn thất bại: %w", err)
-	}
-
-	if sourceWardID == req.TargetWardID {
-		return errors.New("xã/phường nguồn và đích không được trùng nhau")
-	}
-
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("location: khởi tạo transaction thất bại: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	// Atomically soft-delete source ward with optimistic version check first so stale writes fail before re-pointing records
+	now := time.Now()
+	res, err := tx.ExecContext(ctx, `
+		UPDATE wards
+		   SET ward_is_deleted = TRUE, ward_deleted_at = $1, version = version + 1
+		 WHERE ward_id = $2 AND ward_is_deleted = FALSE AND version = $3`,
+		now, sourceWardID, req.Version)
+	if err != nil {
+		return fmt.Errorf("location: xóa mềm xã/phường nguồn thất bại: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return utils.DisambiguateZeroRows(ctx, tx,
+			`SELECT EXISTS(SELECT 1 FROM wards WHERE ward_id = $1 AND ward_is_deleted = FALSE)`,
+			sourceWardID, ErrWardNotFound,
+		)
+	}
+
 	// Re-point candidate_documents
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE candidate_documents
-		   SET candidate_document_ward_id = $1
+		   SET candidate_document_ward_id = $1, version = version + 1
 		 WHERE candidate_document_ward_id = $2
 		   AND candidate_document_is_deleted = FALSE`,
 		req.TargetWardID, sourceWardID); err != nil {
@@ -259,21 +272,11 @@ func (s *Service) MergeWard(ctx context.Context, actorAccountID, sourceWardID in
 	// Re-point certificate_deliveries
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE certificate_deliveries
-		   SET certificate_delivery_ward_id = $1
+		   SET certificate_delivery_ward_id = $1, version = version + 1
 		 WHERE certificate_delivery_ward_id = $2
 		   AND certificate_delivery_is_deleted = FALSE`,
 		req.TargetWardID, sourceWardID); err != nil {
 		return fmt.Errorf("location: cập nhật địa chỉ giao chứng chỉ thất bại: %w", err)
-	}
-
-	// Soft-delete source ward
-	now := time.Now()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE wards
-		   SET ward_is_deleted = TRUE, ward_deleted_at = $1
-		 WHERE ward_id = $2`,
-		now, sourceWardID); err != nil {
-		return fmt.Errorf("location: xóa mềm xã/phường nguồn thất bại: %w", err)
 	}
 
 	_ = s.auditSvc.Log(ctx, tx, auditdto.CreateAuditLogRequestDTO{

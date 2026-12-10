@@ -7,6 +7,7 @@ type WardResponseDTO struct {
 	Code       string `json:"code"`
 	Name       string `json:"name"`
 	Type       string `json:"type"`
+	Version    int    `json:"version"`
 }
 
 // WardCoverageResponseDTO reports which couriers serve a ward.

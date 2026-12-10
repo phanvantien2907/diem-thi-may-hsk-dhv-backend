@@ -22,6 +22,7 @@ import (
 	"github.com/hskvinh/backend/internal/auth/dto/response"
 	"github.com/hskvinh/backend/internal/auth/entities"
 	"github.com/hskvinh/backend/internal/auth/enum"
+	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/middleware"
 	"github.com/hskvinh/backend/internal/ws"
 
@@ -127,13 +128,13 @@ func generateTempPassword() (string, error) {
 	return string(b), nil
 }
 
-// scanAccount scans the standard 10-column projection for public account queries.
-// Projection: id, role_id, username, full_name, email, phone, status, last_login_at, created_at, updated_at
+// scanAccount scans the standard 11-column projection for public account queries.
+// Projection: id, role_id, username, full_name, email, phone, status, last_login_at, created_at, updated_at, version
 func scanAccount(row *sql.Row, e *entities.AccountEntity) error {
 	return row.Scan(
 		&e.AccountID, &e.AccountRoleID, &e.AccountUsername, &e.AccountFullName,
 		&e.AccountEmail, &e.AccountPhone, &e.AccountStatus,
-		&e.AccountLastLoginAt, &e.AccountCreatedAt, &e.AccountUpdatedAt,
+		&e.AccountLastLoginAt, &e.AccountCreatedAt, &e.AccountUpdatedAt, &e.Version,
 	)
 }
 
@@ -195,7 +196,7 @@ func (s *Service) Register(ctx context.Context, req request.RegisterRequestDTO) 
 		VALUES ($1,$2,$3,$4,$5,$6,'active')
 		RETURNING account_id, account_role_id, account_username, account_full_name,
 		          account_email, account_phone, account_status,
-		          account_last_login_at, account_created_at, account_updated_at`,
+		          account_last_login_at, account_created_at, account_updated_at, version`,
 		roleID, username, req.FullName, hash, email, req.Phone,
 	), &e)
 	if err != nil {
@@ -662,7 +663,7 @@ func (s *Service) CreateStaffAccount(ctx context.Context, req request.CreateStaf
 		VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),'active',TRUE)
 		RETURNING account_id, account_role_id, account_username, account_full_name,
 		          account_email, account_phone, account_status,
-		          account_last_login_at, account_created_at, account_updated_at`,
+		          account_last_login_at, account_created_at, account_updated_at, version`,
 		roleID, req.Cccd, req.FullName, hash, req.Email, req.Phone,
 	), &e)
 	if err != nil {
@@ -699,7 +700,7 @@ func (s *Service) GetAccount(ctx context.Context, accountID int64) (response.Acc
 	err := scanAccount(s.db.QueryRowContext(ctx, `
 		SELECT account_id, account_role_id, account_username, account_full_name,
 		       account_email, account_phone, account_status,
-		       account_last_login_at, account_created_at, account_updated_at
+		       account_last_login_at, account_created_at, account_updated_at, version
 		FROM accounts
 		WHERE account_id = $1 AND account_is_deleted = FALSE`, accountID,
 	), &e)
@@ -736,11 +737,12 @@ func (s *Service) UpdateAccount(ctx context.Context, accountID int64, req reques
 		SET account_full_name = COALESCE(NULLIF($1,''), account_full_name),
 		    account_email = COALESCE(NULLIF($2,''), account_email),
 		    account_phone = COALESCE(NULLIF($3,''), account_phone),
-		    account_updated_at = NOW()
+		    account_updated_at = NOW(),
+		    version = version + 1
 		WHERE account_id = $4 AND account_is_deleted = FALSE
 		RETURNING account_id, account_role_id, account_username, account_full_name,
 		          account_email, account_phone, account_status,
-		          account_last_login_at, account_created_at, account_updated_at`,
+		          account_last_login_at, account_created_at, account_updated_at, version`,
 		req.FullName, req.Email, req.Phone, accountID,
 	), &e)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1019,6 +1021,9 @@ func (s *Service) SoftDeleteAccountByAdmin(ctx context.Context, adminID, targetI
 		return ErrDeactivationConfirmationMismatch
 	}
 	payload := req[0]
+	if payload.Version < 1 {
+		return errors.New(exception.MsgInvalidVersion)
+	}
 	paidResolution := strings.TrimSpace(payload.PaidResolution)
 	if paidResolution == "" {
 		paidResolution = "block"
@@ -1034,6 +1039,7 @@ func (s *Service) SoftDeleteAccountByAdmin(ctx context.Context, adminID, targetI
 		username, email                      string
 		accFullName, candFullName, docNumber sql.NullString
 		candidateID                          sql.NullInt64
+		currentVersion                       int
 	)
 	err = tx.QueryRowContext(ctx, `
 		SELECT a.account_username, a.account_email, a.account_full_name,
@@ -1045,18 +1051,22 @@ func (s *Service) SoftDeleteAccountByAdmin(ctx context.Context, adminID, targetI
 		           AND cd.candidate_document_is_deleted = FALSE
 		         ORDER BY cd.candidate_document_created_at DESC, cd.candidate_document_id DESC
 		         LIMIT 1
-		       ) AS doc_number
+		       ) AS doc_number,
+		       a.version
 		FROM accounts a
 		LEFT JOIN candidates c ON c.candidate_account_id = a.account_id AND c.candidate_is_deleted = FALSE
 		WHERE a.account_id = $1 AND a.account_is_deleted = FALSE
 		FOR UPDATE OF a`,
 		targetID,
-	).Scan(&username, &email, &accFullName, &candidateID, &candFullName, &docNumber)
+	).Scan(&username, &email, &accFullName, &candidateID, &candFullName, &docNumber, &currentVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrAccountNotFound
 	}
 	if err != nil {
 		return fmt.Errorf("auth: lookup account for admin deactivation: %w", err)
+	}
+	if currentVersion != payload.Version {
+		return exception.ErrOptimisticLockConflict
 	}
 
 	if !matchesConfirmIdentity(payload.ConfirmIdentity, username, email, accFullName.String, candFullName.String, docNumber.String) {
@@ -1074,13 +1084,20 @@ func (s *Service) SoftDeleteAccountByAdmin(ctx context.Context, adminID, targetI
 		UPDATE accounts
 		SET account_status = 'disabled',
 		    account_is_deleted = TRUE,
-		    account_deleted_at = NOW()
-		WHERE account_id = $1 AND account_is_deleted = FALSE`, targetID)
+		    account_deleted_at = NOW(),
+		    account_updated_at = NOW(),
+		    version = version + 1
+		WHERE account_id = $1 AND account_is_deleted = FALSE AND version = $2`,
+		targetID, payload.Version,
+	)
 	if err != nil {
 		return fmt.Errorf("auth: soft delete: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrAccountNotFound
+		return utils.DisambiguateZeroRows(ctx, tx,
+			`SELECT EXISTS(SELECT 1 FROM accounts WHERE account_id = $1 AND account_is_deleted = FALSE)`,
+			targetID, ErrAccountNotFound,
+		)
 	}
 
 	if candidateID.Valid {
@@ -1158,6 +1175,9 @@ func (s *Service) DeactivateCandidateByAdmin(ctx context.Context, adminID, candi
 
 // ReactivateAccountByAdmin restores a previously deactivated/soft-deleted account and its candidate profile.
 func (s *Service) ReactivateAccountByAdmin(ctx context.Context, adminID, targetID int64, req request.ReactivateAccountByAdminRequestDTO) error {
+	if req.Version < 1 {
+		return errors.New(exception.MsgInvalidVersion)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("auth: begin tx: %w", err)
@@ -1172,15 +1192,33 @@ func (s *Service) ReactivateAccountByAdmin(ctx context.Context, adminID, targetI
 		    account_failed_login_count = 0,
 		    account_locked_until = NULL,
 		    account_lock_strike_count = 0,
-		    account_requires_admin_unlock = FALSE
+		    account_requires_admin_unlock = FALSE,
+		    account_updated_at = NOW(),
+		    version = version + 1
 		WHERE account_id = $1
+		  AND version = $2
 		  AND (account_is_deleted = TRUE OR account_status IN ('disabled', 'deactivated', 'locked') OR account_requires_admin_unlock = TRUE)`,
-		targetID,
+		targetID, req.Version,
 	)
 	if err != nil {
 		return fmt.Errorf("auth: reactivate account: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		var exists bool
+		var currentVersion int
+		err := tx.QueryRowContext(ctx,
+			`SELECT TRUE, version FROM accounts WHERE account_id = $1`,
+			targetID,
+		).Scan(&exists, &currentVersion)
+		if errors.Is(err, sql.ErrNoRows) || !exists {
+			return ErrAccountNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("auth: disambiguate reactivate account: %w", err)
+		}
+		if currentVersion != req.Version {
+			return exception.ErrOptimisticLockConflict
+		}
 		return ErrAccountNotFound
 	}
 

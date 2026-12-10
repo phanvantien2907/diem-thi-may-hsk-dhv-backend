@@ -15,10 +15,12 @@ type DeactivateAccountByAdminRequestDTO struct {
 	ConfirmIdentity  string `json:"confirm_identity" validate:"required,min=2,max=150"`
 	Reason           string `json:"reason" validate:"required,min=5,max=500"`
 	PaidResolution   string `json:"paid_resolution" validate:"omitempty,oneof=block refund"`
+	Version          int    `json:"version" binding:"required,min=1" validate:"required,min=1"`
 }
 
 // ReactivateAccountByAdminRequestDTO carries the mandatory reason for reactivating a disabled account.
 type ReactivateAccountByAdminRequestDTO struct {
-	Reason string `json:"reason" validate:"required,min=5,max=500"`
+	Reason  string `json:"reason" validate:"required,min=5,max=500"`
+	Version int    `json:"version" binding:"required,min=1" validate:"required,min=1"`
 }
 

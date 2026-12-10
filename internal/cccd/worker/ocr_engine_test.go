@@ -713,3 +713,48 @@ func TestWorkerPool_H08_RecoversFromEnginePanic(t *testing.T) {
 	}
 	t.Fatalf("expected worker to recover from panic (sawFailed1=%v, sawCompleted2=%v)", sawFailed1, sawCompleted2)
 }
+
+// TestWorkerPool_ForwardsCodedPipelineError: lỗi pipeline có mã (vd thiếu góc thẻ, ảnh mờ)
+// phải được chuyển nguyên mã + thông điệp tiếng Việt cho FE, không bị thay bằng câu chung
+// "Dịch vụ bận..." (nguyên nhân khiến thí sinh tưởng lỗi do cắt khung ảnh).
+func TestWorkerPool_ForwardsCodedPipelineError(t *testing.T) {
+	mockPub := &mockRedisPublisher{}
+	mockEngine := &worker.MockOCREngine{
+		Err: &worker.ExtractionError{
+			Code:    2,
+			Message: "Giấy tờ bị thiếu góc, vui lòng chụp đủ 4 góc",
+		},
+	}
+
+	wp := worker.NewWorkerPool(mockEngine, 1, 10, mockPub, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	wp.Start(ctx)
+
+	_ = wp.Enqueue(models.OCRTask{
+		TaskID:     "task-coded-error",
+		UserID:     303,
+		ImageBytes: []byte("img"),
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, m := range mockPub.getMessages() {
+			if m.TaskID != "task-coded-error" || m.Status != models.StatusFailed {
+				continue
+			}
+			if m.ErrorCode != "2" {
+				t.Fatalf("expected error_code=2, got %q", m.ErrorCode)
+			}
+			if m.Message != "Giấy tờ bị thiếu góc, vui lòng chụp đủ 4 góc" {
+				t.Fatalf("expected the real pipeline message, got %q", m.Message)
+			}
+			if m.Error != m.Message {
+				t.Fatalf("expected sanitized Error to equal Message, got %q", m.Error)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for FAILED event")
+}

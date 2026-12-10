@@ -9,4 +9,5 @@ type ExamSeatResponseDTO struct {
 	Number    int16      `json:"number"`
 	Status    string     `json:"status"`
 	HeldUntil *time.Time `json:"held_until,omitempty"`
+	Version   int        `json:"version"`
 }

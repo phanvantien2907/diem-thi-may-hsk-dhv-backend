@@ -54,24 +54,28 @@ type AdminListPaymentsRequestDTO struct {
 
 // AdminConfirmPaymentRequestDTO requires evidence when manually confirming a payment.
 type AdminConfirmPaymentRequestDTO struct {
+	Version      int      `json:"version" validate:"required,min=1"`
 	EvidenceURLs []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
 	Note         string   `json:"note"`
 }
 
 // AdminCancelPaymentRequestDTO requires evidence when cancelling a payment.
 type AdminCancelPaymentRequestDTO struct {
+	Version      int      `json:"version" validate:"required,min=1"`
 	EvidenceURLs []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
 	Reason       string   `json:"reason" validate:"required,min=3"`
 }
 
 // AdminMarkRefundRequestDTO requires evidence when marking a payment for refund.
 type AdminMarkRefundRequestDTO struct {
+	Version      int      `json:"version" validate:"required,min=1"`
 	EvidenceURLs []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
 	Reason       string   `json:"reason" validate:"required,min=3"`
 }
 
 // AdminTopUpPaymentRequestDTO is the payload for creating a top-up payment link.
 type AdminTopUpPaymentRequestDTO struct {
+	Version          int      `json:"version" validate:"required,min=1"`
 	AdditionalAmount *int64   `json:"additional_amount" validate:"omitempty,min=1000"`
 	ExtendHours      int      `json:"extend_hours" validate:"omitempty,min=1,max=168"`
 	EvidenceURLs     []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
@@ -82,6 +86,7 @@ type AdminTopUpPaymentRequestDTO struct {
 
 // AdminResolveOverpaymentRequestDTO is the payload for confirming registration and issuing a partial refund.
 type AdminResolveOverpaymentRequestDTO struct {
+	Version      int      `json:"version" validate:"required,min=1"`
 	EvidenceURLs []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
 	RefundAmount *int64   `json:"refund_amount" validate:"omitempty,min=1000"`
 	Note         string   `json:"note" validate:"required,min=3"`
@@ -124,6 +129,7 @@ type AdminListSuspenseRequestDTO struct {
 
 // AdminConfirmRefundRequestDTO is the payload for confirming that a refund has been transferred to candidate.
 type AdminConfirmRefundRequestDTO struct {
+	Version      int      `json:"version" validate:"required,min=1"`
 	EvidenceURLs []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
 	BankRef      string   `json:"bank_ref" validate:"required,min=2"`
 	Note         string   `json:"note"`
@@ -142,5 +148,3 @@ type AdminImportSuspenseRequestDTO struct {
 	EvidenceURLs []string                     `json:"evidence_urls"`
 	Items        []AdminImportSuspenseItemDTO `json:"items" validate:"required,min=1,dive"`
 }
-
-

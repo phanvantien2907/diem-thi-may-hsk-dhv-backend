@@ -174,6 +174,36 @@ func PrepareImage(raw []byte, cfg Config) (entities.PreparedImage, error) {
 	}, nil
 }
 
+// padPreparedImage re-encodes a prepared JPEG with a neutral border around it.
+// Used as a one-shot retry for tightly cropped uploads that the vision model flagged as
+// missing corners. Returns ok=false when the image cannot be decoded.
+func padPreparedImage(prepared entities.PreparedImage, ratio float64) (entities.PreparedImage, bool) {
+	img, _, err := image.Decode(bytes.NewReader(prepared.Data))
+	if err != nil {
+		return prepared, false
+	}
+	padded := preprocess.PadNeutral(img, ratio)
+	if padded == nil {
+		return prepared, false
+	}
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, padded, &jpeg.Options{Quality: 90}); err != nil {
+		return prepared, false
+	}
+
+	warnings := append([]string{}, prepared.Warnings...)
+	warnings = append(warnings, "padded_retry")
+
+	return entities.PreparedImage{
+		Data:     buf.Bytes(),
+		Mime:     "image/jpeg",
+		Width:    padded.Bounds().Dx(),
+		Height:   padded.Bounds().Dy(),
+		Warnings: warnings,
+	}, true
+}
+
 func computeQualityMetrics(img image.Image) (brightnessMean float64, sharpnessVar float64) {
 	bounds := img.Bounds()
 	w, h := bounds.Dx(), bounds.Dy()

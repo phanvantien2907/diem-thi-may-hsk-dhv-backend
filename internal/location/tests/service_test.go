@@ -41,10 +41,10 @@ func setupServiceTest(t *testing.T) (*location.Service, sqlmock.Sqlmock, *fakeAu
 func TestService_ListProvinces(t *testing.T) {
 	svc, mock, _ := setupServiceTest(t)
 
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT province_id, province_code, province_name FROM provinces WHERE province_is_deleted = FALSE ORDER BY province_name ASC`)).
-		WillReturnRows(sqlmock.NewRows([]string{"province_id", "province_code", "province_name"}).
-			AddRow(1, "01", "Hà Nội").
-			AddRow(2, "02", "Hà Giang"))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT province_id, province_code, province_name, version FROM provinces WHERE province_is_deleted = FALSE ORDER BY province_name ASC`)).
+		WillReturnRows(sqlmock.NewRows([]string{"province_id", "province_code", "province_name", "version"}).
+			AddRow(1, "01", "Hà Nội", 1).
+			AddRow(2, "02", "Hà Giang", 1))
 
 	got, err := svc.ListProvinces(context.Background())
 	if err != nil {
@@ -52,8 +52,8 @@ func TestService_ListProvinces(t *testing.T) {
 	}
 
 	want := []response.ProvinceResponseDTO{
-		{ID: 1, Code: "01", Name: "Hà Nội"},
-		{ID: 2, Code: "02", Name: "Hà Giang"},
+		{ID: 1, Code: "01", Name: "Hà Nội", Version: 1},
+		{ID: 2, Code: "02", Name: "Hà Giang", Version: 1},
 	}
 
 	if !reflect.DeepEqual(got, want) {
@@ -64,10 +64,10 @@ func TestService_ListProvinces(t *testing.T) {
 func TestService_ListWards(t *testing.T) {
 	svc, mock, _ := setupServiceTest(t)
 
-	mock.ExpectQuery(regexp.QuoteMeta(`SELECT ward_id, ward_province_id, ward_code, ward_name, ward_type FROM wards WHERE ward_province_id = $1 AND ward_is_deleted = FALSE ORDER BY ward_name ASC`)).
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT ward_id, ward_province_id, ward_code, ward_name, ward_type, version FROM wards WHERE ward_province_id = $1 AND ward_is_deleted = FALSE ORDER BY ward_name ASC`)).
 		WithArgs(1).
-		WillReturnRows(sqlmock.NewRows([]string{"ward_id", "ward_province_id", "ward_code", "ward_name", "ward_type"}).
-			AddRow(10, 1, "001", "Phường Phúc Xá", "Phường"))
+		WillReturnRows(sqlmock.NewRows([]string{"ward_id", "ward_province_id", "ward_code", "ward_name", "ward_type", "version"}).
+			AddRow(10, 1, "001", "Phường Phúc Xá", "Phường", 1))
 
 	got, err := svc.ListWards(context.Background(), 1)
 	if err != nil {
@@ -75,7 +75,7 @@ func TestService_ListWards(t *testing.T) {
 	}
 
 	want := []response.WardResponseDTO{
-		{ID: 10, ProvinceID: 1, Code: "001", Name: "Phường Phúc Xá", Type: "Phường"},
+		{ID: 10, ProvinceID: 1, Code: "001", Name: "Phường Phúc Xá", Type: "Phường", Version: 1},
 	}
 
 	if !reflect.DeepEqual(got, want) {
@@ -100,18 +100,15 @@ func TestService_MergeWard(t *testing.T) {
 				// Validate target
 				mock.ExpectQuery(regexp.QuoteMeta(`SELECT ward_name FROM wards WHERE ward_id = $1 AND ward_is_deleted = FALSE`)).
 					WithArgs(20).WillReturnRows(sqlmock.NewRows([]string{"ward_name"}).AddRow("Phường Đích"))
-				// Validate source
-				mock.ExpectQuery(regexp.QuoteMeta(`SELECT ward_name FROM wards WHERE ward_id = $1 AND ward_is_deleted = FALSE`)).
-					WithArgs(10).WillReturnRows(sqlmock.NewRows([]string{"ward_name"}).AddRow("Phường Nguồn"))
 
 				// Transaction
 				mock.ExpectBegin()
-				mock.ExpectExec(regexp.QuoteMeta(`UPDATE candidate_documents SET candidate_document_ward_id = $1 WHERE candidate_document_ward_id = $2 AND candidate_document_is_deleted = FALSE`)).
+				mock.ExpectExec(regexp.QuoteMeta(`UPDATE wards SET ward_is_deleted = TRUE, ward_deleted_at = $1, version = version + 1 WHERE ward_id = $2 AND ward_is_deleted = FALSE AND version = $3`)).
+					WithArgs(sqlmock.AnyArg(), 10, 1).WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(regexp.QuoteMeta(`UPDATE candidate_documents SET candidate_document_ward_id = $1, version = version + 1 WHERE candidate_document_ward_id = $2 AND candidate_document_is_deleted = FALSE`)).
 					WithArgs(20, 10).WillReturnResult(sqlmock.NewResult(0, 5))
-				mock.ExpectExec(regexp.QuoteMeta(`UPDATE certificate_deliveries SET certificate_delivery_ward_id = $1 WHERE certificate_delivery_ward_id = $2 AND certificate_delivery_is_deleted = FALSE`)).
+				mock.ExpectExec(regexp.QuoteMeta(`UPDATE certificate_deliveries SET certificate_delivery_ward_id = $1, version = version + 1 WHERE certificate_delivery_ward_id = $2 AND certificate_delivery_is_deleted = FALSE`)).
 					WithArgs(20, 10).WillReturnResult(sqlmock.NewResult(0, 2))
-				mock.ExpectExec(regexp.QuoteMeta(`UPDATE wards SET ward_is_deleted = TRUE, ward_deleted_at = $1 WHERE ward_id = $2`)).
-					WithArgs(sqlmock.AnyArg(), 10).WillReturnResult(sqlmock.NewResult(0, 1))
 				mock.ExpectCommit()
 			},
 		},
@@ -131,10 +128,6 @@ func TestService_MergeWard(t *testing.T) {
 			sourceID: 10,
 			targetID: 10,
 			mockSetup: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(regexp.QuoteMeta(`SELECT ward_name FROM wards WHERE ward_id = $1 AND ward_is_deleted = FALSE`)).
-					WithArgs(10).WillReturnRows(sqlmock.NewRows([]string{"ward_name"}).AddRow("Phường 10"))
-				mock.ExpectQuery(regexp.QuoteMeta(`SELECT ward_name FROM wards WHERE ward_id = $1 AND ward_is_deleted = FALSE`)).
-					WithArgs(10).WillReturnRows(sqlmock.NewRows([]string{"ward_name"}).AddRow("Phường 10"))
 			},
 			wantErr:    true,
 			wantErrMsg: "nguồn và đích không được trùng nhau",
@@ -149,6 +142,7 @@ func TestService_MergeWard(t *testing.T) {
 			req := locreq.MergeWardRequestDTO{
 				TargetWardID: tt.targetID,
 				Reason:       "Sáp nhập 2025",
+				Version:      1,
 			}
 			err := svc.MergeWard(context.Background(), 1, tt.sourceID, req)
 

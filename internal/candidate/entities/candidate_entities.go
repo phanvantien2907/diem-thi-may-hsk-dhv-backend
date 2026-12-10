@@ -22,6 +22,7 @@ type CandidateEntity struct {
 	CandidateChineseStudyYears *int16
 	CandidateIsDeleted         bool
 	CandidateDeletedAt         *time.Time
+	Version                    int
 }
 
 // CreateProfileInput carries validated data from CreateProfileRequestDTO.

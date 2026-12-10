@@ -20,6 +20,8 @@ type AdminCandidateResponseDTO struct {
 	Email             *string                   `json:"email"`
 	ExamLevel         *string                   `json:"exam_level"`
 	TargetExamLevel   *string                   `json:"target_exam_level"`
+	Version           int                       `json:"version"`
+	AccountVersion    int                       `json:"account_version"`
 	LatestDocument    *AdminDocumentResponseDTO `json:"latest_document"`
 	ReviewLock        *CandidateReviewLockDTO   `json:"review_lock,omitempty"`
 }

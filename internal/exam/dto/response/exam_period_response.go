@@ -22,6 +22,7 @@ type ExamPeriodResponseDTO struct {
 	SessionCount         int                      `json:"session_count"`
 	Sessions             []ExamSessionResponseDTO `json:"sessions,omitempty"`
 	AvailableActions     []string                 `json:"available_actions"`
+	Version              int                      `json:"version"`
 	CreatedAt            time.Time                `json:"created_at"`
 	UpdatedAt            time.Time                `json:"updated_at"`
 }

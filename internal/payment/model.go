@@ -36,6 +36,8 @@ type PaymentEntity struct {
 	CandidateName             string
 	CandidateEmail            string
 	ExamTypeName              string
+	// Version is the optimistic-locking counter (migration 000027).
+	Version int
 }
 
 // SuspenseTransactionEntity mirrors payment_suspense_transactions table 1:1.
@@ -60,4 +62,3 @@ type SuspenseTransactionEntity struct {
 	SuspenseCreatedAt             time.Time
 	SuspenseUpdatedAt             time.Time
 }
-

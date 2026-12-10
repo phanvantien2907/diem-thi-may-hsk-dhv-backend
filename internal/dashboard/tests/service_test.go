@@ -54,14 +54,14 @@ func TestService_ManualApprove(t *testing.T) {
 		mock.ExpectBegin()
 
 		// Lock payment
-		mock.ExpectQuery(`SELECT p.payment_status, p.payment_exam_registration_id, er.exam_registration_status, er.exam_registration_exam_seat_id FROM payments p JOIN exam_registrations er`).
+		mock.ExpectQuery(`SELECT p.payment_status, p.payment_exam_registration_id, er.exam_registration_status, er.exam_registration_exam_seat_id, p.version FROM payments p JOIN exam_registrations er`).
 			WithArgs(int64(100)).
-			WillReturnRows(sqlmock.NewRows([]string{"payment_status", "payment_exam_registration_id", "exam_registration_status", "exam_registration_exam_seat_id"}).
-				AddRow("pending", int64(200), "pending_payment", int64(300)))
+			WillReturnRows(sqlmock.NewRows([]string{"payment_status", "payment_exam_registration_id", "exam_registration_status", "exam_registration_exam_seat_id", "version"}).
+				AddRow("pending", int64(200), "pending_payment", int64(300), 1))
 
 		// Update payment
 		mock.ExpectExec(`UPDATE payments SET payment_status = 'success'`).
-			WithArgs(int64(100), `["https://res.cloudinary.com/test.png"]`, "test manual approve").
+			WithArgs(int64(100), `["https://res.cloudinary.com/test.png"]`, "test manual approve", 1).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
 		// Update registration
@@ -76,7 +76,7 @@ func TestService_ManualApprove(t *testing.T) {
 
 		mock.ExpectCommit()
 
-		res, err := svc.ManualApprove(context.Background(), 100, 1, "test manual approve", []string{"https://res.cloudinary.com/test.png"})
+		res, err := svc.ManualApprove(context.Background(), 100, 1, "test manual approve", []string{"https://res.cloudinary.com/test.png"}, 1)
 		require.NoError(t, err)
 		assert.Equal(t, int64(100), res.PaymentID)
 		assert.Equal(t, "success", res.NewStatus)
@@ -84,13 +84,13 @@ func TestService_ManualApprove(t *testing.T) {
 
 	t.Run("already success", func(t *testing.T) {
 		mock.ExpectBegin()
-		mock.ExpectQuery(`SELECT p.payment_status, p.payment_exam_registration_id, er.exam_registration_status, er.exam_registration_exam_seat_id FROM payments p JOIN exam_registrations er`).
+		mock.ExpectQuery(`SELECT p.payment_status, p.payment_exam_registration_id, er.exam_registration_status, er.exam_registration_exam_seat_id, p.version FROM payments p JOIN exam_registrations er`).
 			WithArgs(int64(101)).
-			WillReturnRows(sqlmock.NewRows([]string{"payment_status", "payment_exam_registration_id", "exam_registration_status", "exam_registration_exam_seat_id"}).
-				AddRow("success", int64(201), "confirmed", int64(301)))
+			WillReturnRows(sqlmock.NewRows([]string{"payment_status", "payment_exam_registration_id", "exam_registration_status", "exam_registration_exam_seat_id", "version"}).
+				AddRow("success", int64(201), "confirmed", int64(301), 1))
 		mock.ExpectRollback()
 
-		_, err := svc.ManualApprove(context.Background(), 101, 1, "test manual approve", []string{"https://res.cloudinary.com/test.png"})
+		_, err := svc.ManualApprove(context.Background(), 101, 1, "test manual approve", []string{"https://res.cloudinary.com/test.png"}, 1)
 		require.Error(t, err)
 		assert.True(t, dashboard.IsBusinessError(err))
 		assert.Contains(t, err.Error(), "Giao dịch đã được xác nhận")
@@ -147,4 +147,3 @@ func TestService_ClearCache(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, res.Message, "Real-time")
 }
-

@@ -14,6 +14,7 @@ import (
 	auditenum "github.com/hskvinh/backend/internal/audit/enum"
 	"github.com/hskvinh/backend/internal/cache"
 	"github.com/hskvinh/backend/internal/dashboard/dto/response"
+	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/utils"
 	"github.com/hskvinh/backend/internal/ws"
 )
@@ -327,7 +328,7 @@ func (s *Service) GetTransactionExceptions(ctx context.Context, page, limit int)
 	return items, meta, nil
 }
 
-func (s *Service) ManualApprove(ctx context.Context, paymentID, adminID int64, reason string, evidenceURLs []string) (response.ManualApproveResponseDTO, error) {
+func (s *Service) ManualApprove(ctx context.Context, paymentID, adminID int64, reason string, evidenceURLs []string, version int) (response.ManualApproveResponseDTO, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return response.ManualApproveResponseDTO{}, fmt.Errorf("dashboard: begin tx: %w", err)
@@ -337,20 +338,24 @@ func (s *Service) ManualApprove(ctx context.Context, paymentID, adminID int64, r
 	// Lock payment row
 	var status, regStatus string
 	var regID, seatID int64
+	var currentVersion int
 	err = tx.QueryRowContext(ctx, `
 		SELECT p.payment_status, p.payment_exam_registration_id,
-		       er.exam_registration_status, er.exam_registration_exam_seat_id
+		       er.exam_registration_status, er.exam_registration_exam_seat_id, p.version
 		FROM payments p
 		JOIN exam_registrations er ON er.exam_registration_id = p.payment_exam_registration_id
 		WHERE p.payment_id = $1
 		  AND p.payment_is_deleted = FALSE
 		  AND er.exam_registration_is_deleted = FALSE
-		FOR UPDATE OF p, er`, paymentID).Scan(&status, &regID, &regStatus, &seatID)
+		FOR UPDATE OF p, er`, paymentID).Scan(&status, &regID, &regStatus, &seatID, &currentVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return response.ManualApproveResponseDTO{}, errors.New("Không tìm thấy giao dịch")
 	}
 	if err != nil {
 		return response.ManualApproveResponseDTO{}, fmt.Errorf("dashboard: lock payment: %w", err)
+	}
+	if err := assertPaymentVersion(currentVersion, version); err != nil {
+		return response.ManualApproveResponseDTO{}, err
 	}
 
 	if status == "success" {
@@ -366,8 +371,8 @@ func (s *Service) ManualApprove(ctx context.Context, paymentID, adminID int64, r
 	// Update payment → success
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE payments SET payment_status = 'success', payment_paid_at = NOW(),
-		       payment_evidence_urls = $2, payment_admin_note = $3
-		 WHERE payment_id = $1`, paymentID, evidenceJSON, reason); err != nil {
+		       payment_evidence_urls = $2, payment_admin_note = $3, version = version + 1
+		 WHERE payment_id = $1 AND version = $4`, paymentID, evidenceJSON, reason, currentVersion); err != nil {
 		return response.ManualApproveResponseDTO{}, fmt.Errorf("dashboard: update payment: %w", err)
 	}
 
@@ -424,7 +429,7 @@ func (s *Service) ManualApprove(ctx context.Context, paymentID, adminID int64, r
 	}, nil
 }
 
-func (s *Service) RefundMark(ctx context.Context, paymentID, adminID int64, reason string, evidenceURLs []string) (response.RefundMarkResponseDTO, error) {
+func (s *Service) RefundMark(ctx context.Context, paymentID, adminID int64, reason string, evidenceURLs []string, version int) (response.RefundMarkResponseDTO, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return response.RefundMarkResponseDTO{}, fmt.Errorf("dashboard: begin tx: %w", err)
@@ -434,15 +439,19 @@ func (s *Service) RefundMark(ctx context.Context, paymentID, adminID int64, reas
 	var status string
 	var amount int64
 	var amountReceived sql.NullInt64
+	var currentVersion int
 	err = tx.QueryRowContext(ctx, `
-		SELECT payment_status, payment_amount, payment_amount_received FROM payments
+		SELECT payment_status, payment_amount, payment_amount_received, version FROM payments
 		WHERE payment_id = $1 AND payment_is_deleted = FALSE
-		FOR UPDATE`, paymentID).Scan(&status, &amount, &amountReceived)
+		FOR UPDATE`, paymentID).Scan(&status, &amount, &amountReceived, &currentVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return response.RefundMarkResponseDTO{}, errors.New("Không tìm thấy giao dịch")
 	}
 	if err != nil {
 		return response.RefundMarkResponseDTO{}, fmt.Errorf("dashboard: lock payment: %w", err)
+	}
+	if err := assertPaymentVersion(currentVersion, version); err != nil {
+		return response.RefundMarkResponseDTO{}, err
 	}
 	if status == "refunded" {
 		return response.RefundMarkResponseDTO{}, errors.New("Giao dịch đã được đánh dấu hoàn tiền trước đó")
@@ -462,8 +471,8 @@ func (s *Service) RefundMark(ctx context.Context, paymentID, adminID int64, reas
 		`UPDATE payments
 		 SET payment_status = 'pending_refund', payment_evidence_urls = $2,
 		     payment_admin_note = $3, payment_refund_reason = $3,
-		     payment_refund_amount = $4
-		 WHERE payment_id = $1`, paymentID, evidenceJSON, reason, refundAmount); err != nil {
+		     payment_refund_amount = $4, version = version + 1
+		 WHERE payment_id = $1 AND version = $5`, paymentID, evidenceJSON, reason, refundAmount, currentVersion); err != nil {
 		return response.RefundMarkResponseDTO{}, fmt.Errorf("dashboard: update refund: %w", err)
 	}
 
@@ -696,6 +705,17 @@ func (s *Service) SyncPayOSPendingPayments(ctx context.Context) (int64, error) {
 	}
 
 	return count, nil
+}
+
+// assertPaymentVersion enforces the optimistic-lock contract for dashboard payment actions.
+func assertPaymentVersion(current, expected int) error {
+	if expected < 1 {
+		return errors.New(exception.MsgInvalidVersion)
+	}
+	if current != expected {
+		return exception.ErrOptimisticLockConflict
+	}
+	return nil
 }
 
 func IsBusinessError(err error) bool {

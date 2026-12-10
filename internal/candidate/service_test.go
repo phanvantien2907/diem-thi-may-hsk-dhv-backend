@@ -59,7 +59,7 @@ func TestUploadDocument_WithValidVision(t *testing.T) {
 			"candidate_document_front_image_url", "candidate_document_back_image_url",
 			"candidate_document_portrait_image_url",
 			"candidate_document_verification_status", "candidate_document_rejection_reason",
-			"candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail",
+			"candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail", "version",
 		}).AddRow(
 			int64(200), int64(100),
 			enum.DocumentType("cccd"), "123456789",
@@ -67,8 +67,11 @@ func TestUploadDocument_WithValidVision(t *testing.T) {
 			"https://example.com/front.jpg", "",
 			"https://example.com/portrait.jpg",
 			"verified", nil,
-			(*int64)(nil), (*int64)(nil), "",
+			(*int64)(nil), (*int64)(nil), "", 1,
 		))
+	mock.ExpectExec(`UPDATE candidates SET version = version \+ 1 WHERE candidate_id = \$1`).
+		WithArgs(int64(100)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Set up expectations for transaction commit
 	mock.ExpectCommit()
@@ -249,7 +252,7 @@ func TestUploadDocument_WithoutVisionService(t *testing.T) {
 			"candidate_document_front_image_url", "candidate_document_back_image_url",
 			"candidate_document_portrait_image_url",
 			"candidate_document_verification_status", "candidate_document_rejection_reason",
-			"candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail",
+			"candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail", "version",
 		}).AddRow(
 			int64(200), int64(100),
 			enum.DocumentType("cccd"), "123456789",
@@ -257,8 +260,11 @@ func TestUploadDocument_WithoutVisionService(t *testing.T) {
 			"https://example.com/front.jpg", "",
 			"https://example.com/portrait.jpg",
 			"pending", nil,
-			(*int64)(nil), (*int64)(nil), "",
+			(*int64)(nil), (*int64)(nil), "", 1,
 		))
+	mock.ExpectExec(`UPDATE candidates SET version = version \+ 1 WHERE candidate_id = \$1`).
+		WithArgs(int64(100)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Set up expectations for transaction commit
 	mock.ExpectCommit()
@@ -334,7 +340,7 @@ func TestUploadDocument_VisionError(t *testing.T) {
 			"candidate_document_front_image_url", "candidate_document_back_image_url",
 			"candidate_document_portrait_image_url",
 			"candidate_document_verification_status", "candidate_document_rejection_reason",
-			"candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail",
+			"candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail", "version",
 		}).AddRow(
 			int64(200), int64(100),
 			enum.DocumentType("cccd"), "123456789",
@@ -342,8 +348,11 @@ func TestUploadDocument_VisionError(t *testing.T) {
 			"https://example.com/front.jpg", "",
 			"https://example.com/portrait.jpg",
 			"pending", nil,
-			(*int64)(nil), (*int64)(nil), "",
+			(*int64)(nil), (*int64)(nil), "", 1,
 		))
+	mock.ExpectExec(`UPDATE candidates SET version = version \+ 1 WHERE candidate_id = \$1`).
+		WithArgs(int64(100)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	// Set up expectations for transaction commit
 	mock.ExpectCommit()

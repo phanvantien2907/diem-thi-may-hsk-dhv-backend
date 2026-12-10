@@ -58,11 +58,11 @@ func mockAdminGetCandidateQueries(mock sqlmock.Sqlmock, candidateID int64) {
 			"candidate_id", "candidate_account_id", "candidate_full_name", "candidate_full_name_cn",
 			"candidate_dob", "candidate_gender", "candidate_ethnicity", "candidate_religion",
 			"candidate_birthplace", "candidate_nationality", "candidate_mother_tongue",
-			"candidate_chinese_study_years", "account_phone", "account_email", "exam_type_name",
+			"candidate_chinese_study_years", "version", "account_version", "account_phone", "account_email", "exam_type_name",
 		}).AddRow(
 			candidateID, int64(200), "Nguyễn Văn A", "阮文A",
 			dob, "male", nil, nil, nil, "Việt Nam", nil, nil,
-			"0901234567", "nguyenvana@example.com", "HSK 4",
+			1, 1, "0901234567", "nguyenvana@example.com", "HSK 4",
 		))
 
 	mock.ExpectQuery(`SELECT .+ FROM candidate_documents WHERE candidate_document_candidate_id = \$1`).
@@ -74,11 +74,11 @@ func mockAdminGetCandidateQueries(mock sqlmock.Sqlmock, candidateID int64) {
 			"candidate_document_front_image_url", "candidate_document_back_image_url",
 			"candidate_document_portrait_image_url",
 			"candidate_document_verification_status", "candidate_document_rejection_reason",
-			"candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail",
+			"candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail", "version",
 		}).AddRow(
 			int64(500), candidateID, "cccd", "001099000001", dob, "Cục CSQLHC",
 			"https://cdn.example.com/front.jpg", "https://cdn.example.com/back.jpg",
-			"https://cdn.example.com/portrait.jpg", "pending", nil, nil, nil, nil,
+			"https://cdn.example.com/portrait.jpg", "pending", nil, nil, nil, nil, 1,
 		))
 }
 
@@ -137,7 +137,7 @@ func TestAdminApproveDocument_BlocksBlindListViewApproval(t *testing.T) {
 	svc := candidate.NewService(db, &recordingAuditService{}, nil, nil)
 
 	// Attempting to approve without calling AdminGetCandidate first MUST fail
-	err = svc.AdminApproveDocument(context.Background(), 99, 10)
+	err = svc.AdminApproveDocument(context.Background(), 99, 10, 1)
 	if !errors.Is(err, candidate.ErrApprovalRequiresDetailInspection) {
 		t.Fatalf("expected ErrApprovalRequiresDetailInspection, got %v", err)
 	}
@@ -160,6 +160,9 @@ func TestAdminApproveDocument_BlocksDuplicateID(t *testing.T) {
 
 	// Step 2: Admin attempts to approve, but duplicate ID check finds a collision
 	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE candidates SET version = version \+ 1 WHERE candidate_id = \$1 AND candidate_is_deleted = FALSE AND version = \$2`).
+		WithArgs(int64(10), 1).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT candidate_document_id.+FROM candidate_documents.+FOR UPDATE`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -176,7 +179,7 @@ func TestAdminApproveDocument_BlocksDuplicateID(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	mock.ExpectRollback()
 
-	err = svc.AdminApproveDocument(context.Background(), 99, 10)
+	err = svc.AdminApproveDocument(context.Background(), 99, 10, 1)
 	if !errors.Is(err, candidate.ErrDuplicateDocumentBlocker) {
 		t.Fatalf("expected ErrDuplicateDocumentBlocker, got %v", err)
 	}
@@ -197,6 +200,9 @@ func TestAdminApproveDocument_ForbidsDirectReApproveOnRejectedProfile(t *testing
 	}
 
 	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE candidates SET version = version \+ 1 WHERE candidate_id = \$1 AND candidate_is_deleted = FALSE AND version = \$2`).
+		WithArgs(int64(10), 1).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT candidate_document_id.+FROM candidate_documents.+FOR UPDATE`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -210,7 +216,7 @@ func TestAdminApproveDocument_ForbidsDirectReApproveOnRejectedProfile(t *testing
 		))
 	mock.ExpectRollback()
 
-	err = svc.AdminApproveDocument(context.Background(), 99, 10)
+	err = svc.AdminApproveDocument(context.Background(), 99, 10, 1)
 	if !errors.Is(err, candidate.ErrRejectToApproveForbidden) {
 		t.Fatalf("expected ErrRejectToApproveForbidden, got %v", err)
 	}
@@ -247,10 +253,10 @@ func TestSoftLock_BlocksSecondAdminMutation(t *testing.T) {
 	}
 
 	// Admin 2 attempts to approve or reject -> blocked by soft lock (409 Conflict)
-	if err := svc.AdminApproveDocument(context.Background(), 202, 10); !errors.Is(err, candidate.ErrProfileLockedByAnotherAdmin) {
+	if err := svc.AdminApproveDocument(context.Background(), 202, 10, 1); !errors.Is(err, candidate.ErrProfileLockedByAnotherAdmin) {
 		t.Fatalf("expected ErrProfileLockedByAnotherAdmin on approve, got %v", err)
 	}
-	if err := svc.AdminRejectDocument(context.Background(), 202, 10, request.AdminRejectDocumentRequestDTO{Reason: "Ảnh mờ"}); !errors.Is(err, candidate.ErrProfileLockedByAnotherAdmin) {
+	if err := svc.AdminRejectDocument(context.Background(), 202, 10, request.AdminRejectDocumentRequestDTO{Reason: "Ảnh mờ", Version: 1}); !errors.Is(err, candidate.ErrProfileLockedByAnotherAdmin) {
 		t.Fatalf("expected ErrProfileLockedByAnotherAdmin on reject, got %v", err)
 	}
 }
@@ -267,6 +273,9 @@ func TestAdminRevokeApproval_CascadesUnpaidAndBlocksOrRefundsPaid(t *testing.T) 
 		svc := candidate.NewService(db, &recordingAuditService{}, nil, nil)
 
 		mock.ExpectBegin()
+		mock.ExpectExec(`UPDATE candidates SET version = version \+ 1 WHERE candidate_id = \$1 AND candidate_is_deleted = FALSE AND version = \$2`).
+			WithArgs(int64(10), 1).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE candidate_documents SET candidate_document_verification_status = 'rejected'`).
 			WithArgs(int64(10), "Phát hiện ảnh CCCD chỉnh sửa").
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -280,6 +289,7 @@ func TestAdminRevokeApproval_CascadesUnpaidAndBlocksOrRefundsPaid(t *testing.T) 
 		err = svc.AdminRevokeApproval(context.Background(), 99, 10, request.AdminRevokeApprovalRequestDTO{
 			Reason:         "Phát hiện ảnh CCCD chỉnh sửa",
 			PaidResolution: "block",
+			Version:        1,
 		})
 		if !errors.Is(err, candidate.ErrRevokeBlockedByPaidRegistration) {
 			t.Fatalf("expected ErrRevokeBlockedByPaidRegistration, got %v", err)
@@ -297,6 +307,9 @@ func TestAdminRevokeApproval_CascadesUnpaidAndBlocksOrRefundsPaid(t *testing.T) 
 		svc := candidate.NewService(db, auditSvc, nil, nil)
 
 		mock.ExpectBegin()
+		mock.ExpectExec(`UPDATE candidates SET version = version \+ 1 WHERE candidate_id = \$1 AND candidate_is_deleted = FALSE AND version = \$2`).
+			WithArgs(int64(10), 1).
+			WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`UPDATE candidate_documents SET candidate_document_verification_status = 'rejected'`).
 			WithArgs(int64(10), "Thu hồi để hoàn tiền").
 			WillReturnResult(sqlmock.NewResult(0, 1))
@@ -334,6 +347,7 @@ func TestAdminRevokeApproval_CascadesUnpaidAndBlocksOrRefundsPaid(t *testing.T) 
 		err = svc.AdminRevokeApproval(context.Background(), 99, 10, request.AdminRevokeApprovalRequestDTO{
 			Reason:         "Thu hồi để hoàn tiền",
 			PaidResolution: "refund",
+			Version:        1,
 		})
 		if err != nil {
 			t.Fatalf("AdminRevokeApproval() unexpected error = %v", err)
@@ -357,13 +371,17 @@ func TestAdminReopenReview_And_MergeCandidates(t *testing.T) {
 
 	// Re-open review: transitions rejected -> pending and writes REOPEN_REVIEW audit log
 	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE candidates SET version = version \+ 1 WHERE candidate_id = \$1 AND candidate_is_deleted = FALSE AND version = \$2`).
+		WithArgs(int64(10), 1).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE candidate_documents SET candidate_document_verification_status = 'pending'`).
 		WithArgs(int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
 	if err := svc.AdminReopenReview(context.Background(), 99, 10, request.AdminReopenReviewRequestDTO{
-		Reason: "Thí sinh đã bổ sung bản giải trình hợp lệ",
+		Reason:  "Thí sinh đã bổ sung bản giải trình hợp lệ",
+		Version: 1,
 	}); err != nil {
 		t.Fatalf("AdminReopenReview() error = %v", err)
 	}
@@ -417,15 +435,18 @@ func TestHandler_OptimisticLockConflictReturns409(t *testing.T) {
 	})
 	r.POST("/admin/candidates/:id/reject", h.AdminRejectDocument)
 
-	// Simulate 0 rows affected (another admin already processed the document)
+	// Simulate stale version (0 rows affected on candidates version check, row exists -> 409 OPTIMISTIC_LOCK_CONFLICT)
 	mock.ExpectBegin()
-	mock.ExpectExec(`UPDATE candidate_documents SET candidate_document_verification_status = 'rejected'`).
-		WithArgs(int64(10), "Ảnh bị lóa").
+	mock.ExpectExec(`UPDATE candidates SET version = version \+ 1 WHERE candidate_id = \$1 AND candidate_is_deleted = FALSE AND version = \$2`).
+		WithArgs(int64(10), 1).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM candidates WHERE candidate_id = \$1 AND candidate_is_deleted = FALSE\)`).
+		WithArgs(int64(10)).
+		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	mock.ExpectRollback()
 
 	w := httptest.NewRecorder()
-	req := testutils.BuildJSONRequest(http.MethodPost, "/admin/candidates/10/reject", `{"reason":"Ảnh bị lóa"}`)
+	req := testutils.BuildJSONRequest(http.MethodPost, "/admin/candidates/10/reject", `{"reason":"Ảnh bị lóa","version":1}`)
 	r.ServeHTTP(w, req)
 
 	if w.Code != http.StatusConflict {
@@ -608,6 +629,9 @@ func TestAdminReopenReview_EmitsProfileReopenedEvent(t *testing.T) {
 	svc.SetNotificationPublisher(notifPub)
 
 	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE candidates SET version = version \+ 1 WHERE candidate_id = \$1 AND candidate_is_deleted = FALSE AND version = \$2`).
+		WithArgs(int64(10), 1).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE candidate_documents SET candidate_document_verification_status = 'pending'`).
 		WithArgs(int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -619,7 +643,8 @@ func TestAdminReopenReview_EmitsProfileReopenedEvent(t *testing.T) {
 	mock.ExpectCommit()
 
 	err = svc.AdminReopenReview(context.Background(), 99, 10, request.AdminReopenReviewRequestDTO{
-		Reason: "Thí sinh đã liên hệ bổ sung giấy tờ hợp lệ",
+		Reason:  "Thí sinh đã liên hệ bổ sung giấy tờ hợp lệ",
+		Version: 1,
 	})
 	if err != nil {
 		t.Fatalf("AdminReopenReview() error = %v", err)

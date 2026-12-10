@@ -3,6 +3,7 @@ package dashboard
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/hskvinh/backend/internal/dashboard/dto/request"
+	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/utils"
 )
 
@@ -167,18 +168,17 @@ func (h *Handler) ManualApprove(c *gin.Context) {
 		return
 	}
 	var req request.ManualApproveRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 
 	adminID := utils.MustAccountID(c)
-	data, err := h.svc.ManualApprove(c.Request.Context(), id, adminID, req.Reason, req.EvidenceURLs)
+	data, err := h.svc.ManualApprove(c.Request.Context(), id, adminID, req.Reason, req.EvidenceURLs, req.Version)
 	if err != nil {
+		if exception.IsOptimisticLockConflict(err) {
+			utils.OptimisticLockConflict(c)
+			return
+		}
 		if IsBusinessError(err) {
 			errMsg := err.Error()
 			if errMsg == "Không tìm thấy giao dịch" {
@@ -214,18 +214,17 @@ func (h *Handler) RefundMark(c *gin.Context) {
 		return
 	}
 	var req request.RefundMarkRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 
 	adminID := utils.MustAccountID(c)
-	data, err := h.svc.RefundMark(c.Request.Context(), id, adminID, req.Reason, req.EvidenceURLs)
+	data, err := h.svc.RefundMark(c.Request.Context(), id, adminID, req.Reason, req.EvidenceURLs, req.Version)
 	if err != nil {
+		if exception.IsOptimisticLockConflict(err) {
+			utils.OptimisticLockConflict(c)
+			return
+		}
 		if IsBusinessError(err) {
 			errMsg := err.Error()
 			if errMsg == "Không tìm thấy giao dịch" {

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/registration/dto/request"
 	"github.com/hskvinh/backend/internal/utils"
 )
@@ -642,17 +643,16 @@ func (h *Handler) AdminCancelRegistration(c *gin.Context) {
 		return
 	}
 	var req request.AdminCancelRegistrationRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, "Lý do hủy đăng ký phải có ít nhất 3 ký tự")
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	adminID := utils.MustAccountID(c)
 	res, err := h.svc.AdminCancelRegistration(c.Request.Context(), regID, adminID, req)
 	if err != nil {
+		if exception.IsOptimisticLockConflict(err) {
+			utils.OptimisticLockConflict(c)
+			return
+		}
 		if strings.Contains(err.Error(), "Không tìm thấy") {
 			utils.NotFound(c, err.Error())
 			return
@@ -684,17 +684,16 @@ func (h *Handler) AdminTransferRegistration(c *gin.Context) {
 		return
 	}
 	var req request.AdminTransferRegistrationRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, "ID ca thi đích (new_exam_session_id) không hợp lệ")
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	adminID := utils.MustAccountID(c)
 	res, err := h.svc.AdminTransferRegistration(c.Request.Context(), regID, adminID, req)
 	if err != nil {
+		if exception.IsOptimisticLockConflict(err) {
+			utils.OptimisticLockConflict(c)
+			return
+		}
 		if strings.Contains(err.Error(), "Không tìm thấy") {
 			utils.NotFound(c, err.Error())
 			return

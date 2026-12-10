@@ -99,7 +99,7 @@ const paymentCols = `payment_id, payment_exam_registration_id, payment_amount, p
 const adminPaymentCols = `p.payment_id, p.payment_exam_registration_id, p.payment_amount,
 	p.payment_amount_received, p.payment_method, p.payment_gateway, p.payment_transaction_ref,
 	p.payment_gateway_trans_id, p.payment_content, p.payment_status,
-	COALESCE(p.payment_evidence_urls, '[]'::jsonb), p.payment_admin_note,
+	COALESCE(p.payment_evidence_urls, '[]'::jsonb), p.payment_admin_note, p.version,
 	p.payment_refund_amount, p.payment_refund_reason,
 	COALESCE(p.payment_refund_evidence_urls, '[]'::jsonb), p.payment_refunded_at, p.payment_refund_bank_ref,
 	p.payment_is_top_up, p.payment_parent_payment_id,
@@ -135,7 +135,7 @@ func scanAdminPayment(row interface{ Scan(dest ...any) error }, e *PaymentEntity
 		&e.PaymentID, &e.PaymentExamRegistrationID, &e.PaymentAmount, &e.PaymentAmountReceived,
 		&e.PaymentMethod, &e.PaymentGateway, &e.PaymentTransactionRef, &e.PaymentGatewayTransID,
 		&e.PaymentContent, &e.PaymentStatus,
-		&evidenceJSON, &e.PaymentAdminNote,
+		&evidenceJSON, &e.PaymentAdminNote, &e.Version,
 		&e.PaymentRefundAmount, &e.PaymentRefundReason,
 		&refundEvidenceJSON, &e.PaymentRefundedAt, &e.PaymentRefundBankRef,
 		&e.PaymentIsTopUp, &e.PaymentParentPaymentID,
@@ -670,14 +670,18 @@ func (s *Service) AdminConfirmPaymentAs(ctx context.Context, paymentID, actorID 
 
 	var regID, amount int64
 	var status string
+	var currentVersion int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT payment_exam_registration_id, payment_amount, payment_status
+		SELECT payment_exam_registration_id, payment_amount, payment_status, version
 		FROM payments
 		WHERE payment_id = $1 AND payment_is_deleted = FALSE
-		FOR UPDATE`, paymentID).Scan(&regID, &amount, &status); errors.Is(err, sql.ErrNoRows) {
+		FOR UPDATE`, paymentID).Scan(&regID, &amount, &status, &currentVersion); errors.Is(err, sql.ErrNoRows) {
 		return response.AdminPaymentResponseDTO{}, errors.New("Không tìm thấy giao dịch")
 	} else if err != nil {
 		return response.AdminPaymentResponseDTO{}, fmt.Errorf("payment: confirm lock payment: %w", err)
+	}
+	if err := assertPaymentVersion(currentVersion, req.Version); err != nil {
+		return response.AdminPaymentResponseDTO{}, err
 	}
 	// Idempotent guard: if already confirmed (e.g. rapid double click), release lock and return cleanly
 	if status == payenum.PayStatusSuccess.String() {
@@ -728,8 +732,9 @@ func (s *Service) AdminConfirmPaymentAs(ctx context.Context, paymentID, actorID 
 		UPDATE payments
 		SET payment_status = 'success', payment_paid_at = NOW(),
 		    payment_amount_received = COALESCE(payment_amount_received, payment_amount),
-		    payment_evidence_urls = $2, payment_admin_note = NULLIF($3, '')
-		WHERE payment_id = $1`, paymentID, evidenceJSON, req.Note); err != nil {
+		    payment_evidence_urls = $2, payment_admin_note = NULLIF($3, ''),
+		    version = version + 1
+		WHERE payment_id = $1 AND version = $4`, paymentID, evidenceJSON, req.Note, currentVersion); err != nil {
 		return response.AdminPaymentResponseDTO{}, fmt.Errorf("payment: confirm payment: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
@@ -789,12 +794,16 @@ func (s *Service) AdminMarkRefund(ctx context.Context, paymentID, actorID int64,
 	var status string
 	var regID, amount int64
 	var amountReceived sql.NullInt64
+	var currentVersion int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT payment_status, payment_exam_registration_id, payment_amount, payment_amount_received FROM payments
-		WHERE payment_id = $1 AND payment_is_deleted = FALSE FOR UPDATE`, paymentID).Scan(&status, &regID, &amount, &amountReceived); errors.Is(err, sql.ErrNoRows) {
+		SELECT payment_status, payment_exam_registration_id, payment_amount, payment_amount_received, version FROM payments
+		WHERE payment_id = $1 AND payment_is_deleted = FALSE FOR UPDATE`, paymentID).Scan(&status, &regID, &amount, &amountReceived, &currentVersion); errors.Is(err, sql.ErrNoRows) {
 		return response.AdminPaymentResponseDTO{}, errors.New("Không tìm thấy giao dịch")
 	} else if err != nil {
 		return response.AdminPaymentResponseDTO{}, fmt.Errorf("payment: refund lock: %w", err)
+	}
+	if err := assertPaymentVersion(currentVersion, req.Version); err != nil {
+		return response.AdminPaymentResponseDTO{}, err
 	}
 
 	// Idempotent guard: if already marked pending_refund, return cleanly
@@ -857,8 +866,8 @@ func (s *Service) AdminMarkRefund(ctx context.Context, paymentID, actorID int64,
 		UPDATE payments
 		SET payment_status = 'pending_refund', payment_evidence_urls = $2,
 		    payment_admin_note = $3, payment_refund_reason = $3,
-		    payment_refund_amount = $4
-		WHERE payment_id = $1`, paymentID, evidenceJSON, req.Reason, refundAmount); err != nil {
+		    payment_refund_amount = $4, version = version + 1
+		WHERE payment_id = $1 AND version = $5`, paymentID, evidenceJSON, req.Reason, refundAmount, currentVersion); err != nil {
 		return response.AdminPaymentResponseDTO{}, fmt.Errorf("payment: mark refund: %w", err)
 	}
 
@@ -903,13 +912,17 @@ func (s *Service) AdminConfirmRefund(ctx context.Context, paymentID, actorID int
 	var status string
 	var refundAmount sql.NullInt64
 	var existingBankRef sql.NullString
+	var currentVersion int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT payment_status, payment_refund_amount, payment_refund_bank_ref
+		SELECT payment_status, payment_refund_amount, payment_refund_bank_ref, version
 		FROM payments
-		WHERE payment_id = $1 AND payment_is_deleted = FALSE FOR UPDATE`, paymentID).Scan(&status, &refundAmount, &existingBankRef); errors.Is(err, sql.ErrNoRows) {
+		WHERE payment_id = $1 AND payment_is_deleted = FALSE FOR UPDATE`, paymentID).Scan(&status, &refundAmount, &existingBankRef, &currentVersion); errors.Is(err, sql.ErrNoRows) {
 		return response.AdminPaymentResponseDTO{}, errors.New("Không tìm thấy giao dịch")
 	} else if err != nil {
 		return response.AdminPaymentResponseDTO{}, fmt.Errorf("payment: confirm refund lock: %w", err)
+	}
+	if err := assertPaymentVersion(currentVersion, req.Version); err != nil {
+		return response.AdminPaymentResponseDTO{}, err
 	}
 
 	// Idempotent guard
@@ -935,8 +948,9 @@ func (s *Service) AdminConfirmRefund(ctx context.Context, paymentID, actorID int
 		    payment_refund_evidence_urls = $2,
 		    payment_refund_bank_ref = $3,
 		    payment_refunded_at = NOW(),
-		    payment_admin_note = COALESCE(NULLIF($4, ''), payment_admin_note)
-		WHERE payment_id = $1`, paymentID, evidenceJSON, req.BankRef, req.Note); err != nil {
+		    payment_admin_note = COALESCE(NULLIF($4, ''), payment_admin_note),
+		    version = version + 1
+		WHERE payment_id = $1 AND version = $5`, paymentID, evidenceJSON, req.BankRef, req.Note, currentVersion); err != nil {
 		return response.AdminPaymentResponseDTO{}, fmt.Errorf("payment: confirm refund update: %w", err)
 	}
 
@@ -979,13 +993,17 @@ func (s *Service) AdminCancelPaymentAs(ctx context.Context, paymentID, actorID i
 	var status string
 	var regID, amount int64
 	var amountReceived sql.NullInt64
+	var currentVersion int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT payment_status, payment_exam_registration_id, payment_amount, payment_amount_received
+		SELECT payment_status, payment_exam_registration_id, payment_amount, payment_amount_received, version
 		FROM payments WHERE payment_id = $1 AND payment_is_deleted = FALSE FOR UPDATE`,
-		paymentID).Scan(&status, &regID, &amount, &amountReceived); errors.Is(err, sql.ErrNoRows) {
+		paymentID).Scan(&status, &regID, &amount, &amountReceived, &currentVersion); errors.Is(err, sql.ErrNoRows) {
 		return response.AdminPaymentResponseDTO{}, errors.New("Không tìm thấy giao dịch")
 	} else if err != nil {
 		return response.AdminPaymentResponseDTO{}, fmt.Errorf("payment: cancel lock: %w", err)
+	}
+	if err := assertPaymentVersion(currentVersion, req.Version); err != nil {
+		return response.AdminPaymentResponseDTO{}, err
 	}
 
 	// Idempotent guard
@@ -1024,8 +1042,8 @@ func (s *Service) AdminCancelPaymentAs(ctx context.Context, paymentID, actorID i
 		UPDATE payments
 		SET payment_status = $1, payment_evidence_urls = $2,
 		    payment_admin_note = $3, payment_refund_reason = $3,
-		    payment_refund_amount = $4
-		WHERE payment_id = $5`, newStatus, evidenceJSON, req.Reason, refundAmt, paymentID)
+		    payment_refund_amount = $4, version = version + 1
+		WHERE payment_id = $5 AND version = $6`, newStatus, evidenceJSON, req.Reason, refundAmt, paymentID, currentVersion)
 	if err != nil {
 		return response.AdminPaymentResponseDTO{}, fmt.Errorf("payment: cancel payment: %w", err)
 	}
@@ -1548,14 +1566,18 @@ func (s *Service) AdminTopUpPayment(ctx context.Context, paymentID, actorID int6
 	var regID, amount int64
 	var amountReceived sql.NullInt64
 	var status string
+	var currentVersion int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT payment_exam_registration_id, payment_amount, payment_amount_received, payment_status
+		SELECT payment_exam_registration_id, payment_amount, payment_amount_received, payment_status, version
 		FROM payments
 		WHERE payment_id = $1 AND payment_is_deleted = FALSE
-		FOR UPDATE`, paymentID).Scan(&regID, &amount, &amountReceived, &status); errors.Is(err, sql.ErrNoRows) {
+		FOR UPDATE`, paymentID).Scan(&regID, &amount, &amountReceived, &status, &currentVersion); errors.Is(err, sql.ErrNoRows) {
 		return response.TopUpPaymentResponseDTO{}, errors.New("Không tìm thấy giao dịch")
 	} else if err != nil {
 		return response.TopUpPaymentResponseDTO{}, fmt.Errorf("payment: topup lock: %w", err)
+	}
+	if err := assertPaymentVersion(currentVersion, req.Version); err != nil {
+		return response.TopUpPaymentResponseDTO{}, err
 	}
 
 	if status != payenum.PayStatusPartialPaid.String() && status != payenum.PayStatusPending.String() {
@@ -1693,15 +1715,19 @@ func (s *Service) AdminResolveOverpayment(ctx context.Context, paymentID, actorI
 	var status string
 	var method payenum.PaymentMethod
 	var gateway, content *string
+	var currentVersion int
 	if err := tx.QueryRowContext(ctx, `
 		SELECT payment_exam_registration_id, payment_amount, payment_amount_received, payment_status,
-		       payment_method, payment_gateway, payment_content
+		       payment_method, payment_gateway, payment_content, version
 		FROM payments
 		WHERE payment_id = $1 AND payment_is_deleted = FALSE
-		FOR UPDATE`, paymentID).Scan(&regID, &amount, &amountReceived, &status, &method, &gateway, &content); errors.Is(err, sql.ErrNoRows) {
+		FOR UPDATE`, paymentID).Scan(&regID, &amount, &amountReceived, &status, &method, &gateway, &content, &currentVersion); errors.Is(err, sql.ErrNoRows) {
 		return response.ResolveOverpaymentResponseDTO{}, errors.New("Không tìm thấy giao dịch")
 	} else if err != nil {
 		return response.ResolveOverpaymentResponseDTO{}, fmt.Errorf("payment: overpayment lock: %w", err)
+	}
+	if err := assertPaymentVersion(currentVersion, req.Version); err != nil {
+		return response.ResolveOverpaymentResponseDTO{}, err
 	}
 
 	if status != payenum.PayStatusAmountMismatch.String() && status != payenum.PayStatusSuccess.String() {
@@ -1736,8 +1762,8 @@ func (s *Service) AdminResolveOverpayment(ctx context.Context, paymentID, actorI
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE payments
 		SET payment_status = 'success', payment_paid_at = COALESCE(payment_paid_at, NOW()),
-		    payment_evidence_urls = $2, payment_admin_note = $3
-		WHERE payment_id = $1`, paymentID, evidenceJSON, req.Note); err != nil {
+		    payment_evidence_urls = $2, payment_admin_note = $3, version = version + 1
+		WHERE payment_id = $1 AND version = $4`, paymentID, evidenceJSON, req.Note, currentVersion); err != nil {
 		return response.ResolveOverpaymentResponseDTO{}, fmt.Errorf("payment: confirm overpayment: %w", err)
 	}
 

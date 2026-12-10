@@ -17,5 +17,6 @@ func ToAccountResponseDTO(e entities.AccountEntity) response.AccountResponseDTO 
 		RoleID:    e.AccountRoleID,
 		CreatedAt: e.AccountCreatedAt,
 		UpdatedAt: e.AccountUpdatedAt,
+		Version:   e.Version,
 	}
 }

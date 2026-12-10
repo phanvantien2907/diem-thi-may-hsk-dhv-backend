@@ -24,21 +24,23 @@ type AdminExportRegistrationsRequestDTO struct {
 	PeriodID           int64  `form:"period_id"`
 	SessionID          int64  `form:"session_id"`
 	Format             string `form:"format" validate:"required,oneof=pdf excel xlsx csv json txt"` // pdf | excel | xlsx | csv | json | txt
-	Eligibility        string `form:"eligibility" validate:"omitempty"`               // eligible | ineligible | pending_review | all
-	RegistrationStatus string `form:"registration_status" validate:"omitempty"`       // confirmed | pending_payment | all
-	SlotScope          string `form:"slot_scope" validate:"omitempty"`                // single | multiple | all
+	Eligibility        string `form:"eligibility" validate:"omitempty"`                             // eligible | ineligible | pending_review | all
+	RegistrationStatus string `form:"registration_status" validate:"omitempty"`                     // confirmed | pending_payment | all
+	SlotScope          string `form:"slot_scope" validate:"omitempty"`                              // single | multiple | all
 	Search             string `form:"search" validate:"omitempty"`
 	SearchQuery        string `form:"search_query" validate:"omitempty"`
 }
 
 // AdminCancelRegistrationRequestDTO is the payload for an admin cancelling a candidate registration.
 type AdminCancelRegistrationRequestDTO struct {
+	Version      int      `json:"version" validate:"required,min=1"`
 	Reason       string   `json:"reason" validate:"required,min=3"`
 	EvidenceURLs []string `json:"evidence_urls"`
 }
 
 // AdminTransferRegistrationRequestDTO is the payload for an admin switching a candidate's exam slot.
 type AdminTransferRegistrationRequestDTO struct {
+	Version          int    `json:"version" validate:"required,min=1"`
 	NewExamSessionID int64  `json:"new_exam_session_id" validate:"required,min=1"`
 	Reason           string `json:"reason"`
 }
@@ -48,4 +50,3 @@ type AdminListWaitlistRequestDTO struct {
 	Page  int `form:"page"`
 	Limit int `form:"limit"`
 }
-

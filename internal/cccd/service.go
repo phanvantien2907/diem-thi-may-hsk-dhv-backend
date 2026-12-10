@@ -625,9 +625,40 @@ func (s *Service) runWithOptions(ctx context.Context, imageBytes []byte, opts Ex
 	}()
 
 	result, extractErr := s.extractAndBuild(ctx, prepared)
+
+	// Tight-crop recovery: the frontend crop tool can leave the card corners flush with the
+	// image border, which the vision model reports as "thiếu góc". Pre-cropped uploads
+	// (identified by X-Source-Image-Hash) get exactly one retry with a neutral border so the
+	// corners are visibly separated from the edge.
+	if extractErr != nil && opts.SourceImageHash != "" && shouldRetryWithPadding(extractErr) {
+		if padded, ok := padPreparedImage(prepared, 0.035); ok {
+			log.Printf("[cccd.pipeline] retrying pre-cropped image with neutral padding (code=%d)", pipelineErrorCode(extractErr))
+			result, extractErr = s.extractAndBuild(ctx, padded)
+		}
+	}
+
 	flight.result = result
 	flight.err = extractErr
 	return result, extractErr
+}
+
+// shouldRetryWithPadding reports whether a pre-cropped image failed because the card seems
+// incomplete/undetected at the image border (the typical tight-crop failure mode).
+func shouldRetryWithPadding(err error) bool {
+	var pErr *PipelineError
+	if !errors.As(err, &pErr) {
+		return false
+	}
+	return pErr.Code == ErrCodeCardIncomplete || pErr.Code == ErrCodeCardNotFound
+}
+
+// pipelineErrorCode returns the numeric pipeline error code, or 0 for unknown errors.
+func pipelineErrorCode(err error) int {
+	var pErr *PipelineError
+	if errors.As(err, &pErr) {
+		return int(pErr.Code)
+	}
+	return 0
 }
 
 func (s *Service) extractAndBuild(ctx context.Context, prepared entities.PreparedImage) (*entities.BuildResult, error) {

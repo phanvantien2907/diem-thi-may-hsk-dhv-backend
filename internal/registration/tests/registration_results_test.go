@@ -183,7 +183,7 @@ func TestListSlotRegistrations_MasksPII_DetectsMultiSlot_AndBuildsShortcuts(t *t
 	rows := sqlmock.NewRows([]string{
 		"exam_registration_id", "exam_registration_exam_session_id", "exam_session_exam_period_id",
 		"exam_registration_exam_seat_id", "exam_seat_number", "exam_seat_status",
-		"exam_registration_status", "exam_registration_registered_at", "exam_registration_is_attended",
+		"exam_registration_status", "version", "exam_registration_registered_at", "exam_registration_is_attended",
 		"candidate_id", "candidate_account_id", "candidate_full_name", "candidate_full_name_cn",
 		"candidate_dob", "candidate_gender", "account_phone", "account_email",
 		"doc_id", "doc_type", "doc_number", "verification_status", "rejection_reason",
@@ -195,7 +195,7 @@ func TestListSlotRegistrations_MasksPII_DetectsMultiSlot_AndBuildsShortcuts(t *t
 		AddRow(
 			int64(501), int64(101), int64(10),
 			int64(1001), "A01", "booked",
-			"confirmed", regAt, false,
+			"confirmed", 3, regAt, false,
 			int64(77), int64(88), "NGUYỄN VĂN A", "阮文A",
 			dob, "nam", "0912345678", "an@example.com",
 			int64(301), "cccd", "001099000001", "verified", nil,
@@ -207,7 +207,7 @@ func TestListSlotRegistrations_MasksPII_DetectsMultiSlot_AndBuildsShortcuts(t *t
 		AddRow(
 			int64(502), int64(101), int64(10),
 			int64(1002), "A02", "held",
-			"pending_payment", regAt, false,
+			"pending_payment", 2, regAt, false,
 			int64(78), int64(89), "TRẦN THỊ B", nil,
 			dob, "nữ", "0987654321", "binh@example.com",
 			int64(302), "cccd", "001099000002", "rejected", rejReason,
@@ -282,9 +282,11 @@ func TestAdminCancelRegistration_DelegatesPaidRegistrationToRefundWorkflow(t *te
 			"exam_registration_exam_session_id",
 			"exam_registration_exam_seat_id",
 			"exam_registration_status",
+			"version",
 			"payment_id",
 			"payment_status",
-		}).AddRow(int64(101), int64(1001), "confirmed", int64(901), "success"))
+			"version",
+		}).AddRow(int64(101), int64(1001), "confirmed", 3, int64(901), "success", 2))
 
 	refundAmt := int64(750000)
 	fakePay := &fakePaymentCanceller{
@@ -300,7 +302,8 @@ func TestAdminCancelRegistration_DelegatesPaidRegistrationToRefundWorkflow(t *te
 	svc.SetPaymentCanceller(fakePay)
 
 	res, err := svc.AdminCancelRegistration(context.Background(), 501, 1, request.AdminCancelRegistrationRequestDTO{
-		Reason: "Thí sinh xin hủy đăng ký trước ngày thi",
+		Version: 3,
+		Reason:  "Thí sinh xin hủy đăng ký trước ngày thi",
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -336,19 +339,21 @@ func TestAdminCancelRegistration_UnpaidNoPaymentRecord_ReleasesSeatAtomically(t 
 			"exam_registration_exam_session_id",
 			"exam_registration_exam_seat_id",
 			"exam_registration_status",
+			"version",
 			"payment_id",
 			"payment_status",
-		}).AddRow(int64(101), int64(1005), "pending_payment", nil, nil))
+			"version",
+		}).AddRow(int64(101), int64(1005), "pending_payment", 1, nil, nil, nil))
 
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT er\.exam_registration_exam_seat_id, er\.exam_registration_status`).
 		WithArgs(int64(505)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"exam_registration_exam_seat_id", "exam_registration_status", "exam_session_date", "exam_passed",
-		}).AddRow(int64(1005), "pending_payment", futureExam, false))
+			"exam_registration_exam_seat_id", "exam_registration_status", "exam_session_date", "exam_passed", "version",
+		}).AddRow(int64(1005), "pending_payment", futureExam, false, 1))
 
 	mock.ExpectExec(`UPDATE exam_registrations SET exam_registration_status = 'cancelled'`).
-		WithArgs(int64(505)).
+		WithArgs(int64(505), 1).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	mock.ExpectExec(`UPDATE exam_seats SET exam_seat_status = 'available'`).
@@ -359,7 +364,8 @@ func TestAdminCancelRegistration_UnpaidNoPaymentRecord_ReleasesSeatAtomically(t 
 
 	svc := registration.NewService(db, &fakeAudit{})
 	res, err := svc.AdminCancelRegistration(context.Background(), 505, 1, request.AdminCancelRegistrationRequestDTO{
-		Reason: "Hủy đơn giữ chỗ chưa tạo link thanh toán",
+		Version: 1,
+		Reason:  "Hủy đơn giữ chỗ chưa tạo link thanh toán",
 	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -382,15 +388,17 @@ func TestAdminTransferRegistration_UsesStoredFunctionAndPreservesRegistration(t 
 
 	regAt := time.Now()
 
-	mock.ExpectQuery(`SELECT exam_registration_candidate_id, exam_registration_exam_session_id, exam_registration_exam_seat_id`).
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT exam_registration_candidate_id, exam_registration_exam_session_id,`).
 		WithArgs(int64(501)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"exam_registration_candidate_id", "exam_registration_exam_session_id", "exam_registration_exam_seat_id",
-		}).AddRow(int64(77), int64(101), int64(1001)))
+			"exam_registration_candidate_id", "exam_registration_exam_session_id", "exam_registration_exam_seat_id", "version",
+		}).AddRow(int64(77), int64(101), int64(1001), 1))
 
 	mock.ExpectQuery(`SELECT fn_transfer_registration\(\$1, \$2, \$3, 15\)`).
 		WithArgs(int64(501), int64(102), int64(77)).
 		WillReturnRows(sqlmock.NewRows([]string{"fn_transfer_registration"}).AddRow(int64(501)))
+	mock.ExpectCommit()
 
 	mock.ExpectQuery(`SELECT exam_registration_id, exam_registration_candidate_id`).
 		WithArgs(int64(501)).
@@ -402,6 +410,7 @@ func TestAdminTransferRegistration_UsesStoredFunctionAndPreservesRegistration(t 
 
 	svc := registration.NewService(db, &fakeAudit{})
 	dto, err := svc.AdminTransferRegistration(context.Background(), 501, 1, request.AdminTransferRegistrationRequestDTO{
+		Version:          1,
 		NewExamSessionID: 102,
 		Reason:           "Điều chuyển sang ca chiều theo đơn đề nghị",
 	})
@@ -790,7 +799,7 @@ func TestHandler_RegistrationResults_Validation(t *testing.T) {
 		c, _ := gin.CreateTestContext(w)
 		c.Set("user_id", int64(1))
 		c.Params = gin.Params{{Key: "id", Value: "501"}}
-		c.Request = httptest.NewRequest(http.MethodPost, "/admin/registrations/501/transfer", strings.NewReader(`{"new_exam_session_id":0}`))
+		c.Request = httptest.NewRequest(http.MethodPost, "/admin/registrations/501/transfer", strings.NewReader(`{"version":1,"new_exam_session_id":0}`))
 		c.Request.Header.Set("Content-Type", "application/json")
 
 		h.AdminTransferRegistration(c)
@@ -808,10 +817,11 @@ func TestHandler_RegistrationResults_Validation(t *testing.T) {
 		db, mock, _ := sqlmock.New()
 		defer db.Close()
 
+		mock.ExpectBegin()
 		mock.ExpectQuery(`SELECT exam_registration_candidate_id`).
 			WithArgs(int64(501)).
-			WillReturnRows(sqlmock.NewRows([]string{"exam_registration_candidate_id", "exam_registration_exam_session_id", "exam_registration_exam_seat_id"}).
-				AddRow(int64(77), int64(101), int64(1001)))
+			WillReturnRows(sqlmock.NewRows([]string{"exam_registration_candidate_id", "exam_registration_exam_session_id", "exam_registration_exam_seat_id", "version"}).
+				AddRow(int64(77), int64(101), int64(1001), 1))
 		mock.ExpectQuery(`SELECT fn_transfer_registration`).
 			WithArgs(int64(501), int64(102), int64(77)).
 			WillReturnError(errors.New("pq: DUPLICATE_REGISTRATION"))
@@ -821,7 +831,7 @@ func TestHandler_RegistrationResults_Validation(t *testing.T) {
 		c, _ := gin.CreateTestContext(w)
 		c.Set("user_id", int64(1))
 		c.Params = gin.Params{{Key: "id", Value: "501"}}
-		c.Request = httptest.NewRequest(http.MethodPost, "/admin/registrations/501/transfer", strings.NewReader(`{"new_exam_session_id":102}`))
+		c.Request = httptest.NewRequest(http.MethodPost, "/admin/registrations/501/transfer", strings.NewReader(`{"version":1,"new_exam_session_id":102}`))
 		c.Request.Header.Set("Content-Type", "application/json")
 
 		hWithDB.AdminTransferRegistration(c)

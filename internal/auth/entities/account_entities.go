@@ -25,6 +25,7 @@ type AccountEntity struct {
 	AccountTOTPSecret         *string
 	AccountIsDeleted          bool
 	AccountDeletedAt          *time.Time
-	AccountCreatedAt          time.Time
-	AccountUpdatedAt          time.Time
+	AccountCreatedAt           time.Time
+	AccountUpdatedAt           time.Time
+	Version                    int
 }

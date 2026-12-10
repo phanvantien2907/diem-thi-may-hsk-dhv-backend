@@ -128,10 +128,10 @@ func TestService_AdminConfirmPaymentAs_IdempotentOnDoubleClick(t *testing.T) {
 	now := time.Now()
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`^SELECT payment_exam_registration_id, payment_amount, payment_status FROM payments WHERE payment_id = \$1 AND payment_is_deleted = FALSE FOR UPDATE$`).
+	mock.ExpectQuery(`^SELECT payment_exam_registration_id, payment_amount, payment_status, version FROM payments WHERE payment_id = \$1 AND payment_is_deleted = FALSE FOR UPDATE$`).
 		WithArgs(int64(10)).
-		WillReturnRows(sqlmock.NewRows([]string{"payment_exam_registration_id", "payment_amount", "payment_status"}).
-			AddRow(5, 500000, "success"))
+		WillReturnRows(sqlmock.NewRows([]string{"payment_exam_registration_id", "payment_amount", "payment_status", "version"}).
+			AddRow(5, 500000, "success", 1))
 	mock.ExpectRollback()
 
 	mock.ExpectQuery(`^SELECT p\.payment_id,.* FROM payments p.* WHERE p\.payment_id = \$1 AND p\.payment_is_deleted = FALSE$`).
@@ -139,7 +139,7 @@ func TestService_AdminConfirmPaymentAs_IdempotentOnDoubleClick(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"payment_id", "payment_exam_registration_id", "payment_amount", "payment_amount_received",
 			"payment_method", "payment_gateway", "payment_transaction_ref", "payment_gateway_trans_id",
-			"payment_content", "payment_status", "payment_evidence_urls", "payment_admin_note",
+			"payment_content", "payment_status", "payment_evidence_urls", "payment_admin_note", "version",
 			"payment_refund_amount", "payment_refund_reason",
 			"payment_refund_evidence_urls", "payment_refunded_at", "payment_refund_bank_ref",
 			"payment_is_top_up", "payment_parent_payment_id",
@@ -149,7 +149,7 @@ func TestService_AdminConfirmPaymentAs_IdempotentOnDoubleClick(t *testing.T) {
 		}).AddRow(
 			10, 5, 500000, 500000,
 			"cash", "payos", "10", "trans123",
-			"HSK-5", "success", "[]", "confirmed",
+			"HSK-5", "success", "[]", "confirmed", 1,
 			nil, nil,
 			"[]", nil, nil,
 			false, nil,
@@ -158,6 +158,7 @@ func TestService_AdminConfirmPaymentAs_IdempotentOnDoubleClick(t *testing.T) {
 		))
 
 	resp, err := svc.AdminConfirmPaymentAs(ctx, 10, 1, payreq.AdminConfirmPaymentRequestDTO{
+		Version:      1,
 		EvidenceURLs: []string{"https://res.cloudinary.com/test.png"},
 		Note:         "double click test",
 	})
@@ -176,4 +177,3 @@ func TestService_AdminConfirmPaymentAs_IdempotentOnDoubleClick(t *testing.T) {
 		t.Errorf("unfulfilled expectations: %v", err)
 	}
 }
-

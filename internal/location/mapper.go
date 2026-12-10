@@ -8,9 +8,10 @@ import (
 // ToProvinceResponseDTO maps a ProvinceEntity to its public DTO.
 func ToProvinceResponseDTO(e entities.ProvinceEntity) response.ProvinceResponseDTO {
 	return response.ProvinceResponseDTO{
-		ID:   e.ProvinceID,
-		Code: e.ProvinceCode,
-		Name: e.ProvinceName,
+		ID:      e.ProvinceID,
+		Code:    e.ProvinceCode,
+		Name:    e.ProvinceName,
+		Version: e.Version,
 	}
 }
 
@@ -22,6 +23,7 @@ func ToWardResponseDTO(e entities.WardEntity) response.WardResponseDTO {
 		Code:       e.WardCode,
 		Name:       e.WardName,
 		Type:       string(e.WardType),
+		Version:    e.Version,
 	}
 }
 

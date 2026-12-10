@@ -38,8 +38,8 @@ func TestService_PatchMyProfile_SavesChineseName(t *testing.T) {
 			"candidate_id", "candidate_account_id", "candidate_full_name", "candidate_full_name_cn",
 			"candidate_dob", "candidate_gender", "candidate_ethnicity", "candidate_religion",
 			"candidate_birthplace", "candidate_nationality", "candidate_mother_tongue",
-			"candidate_chinese_study_years",
-		}).AddRow(10, 1, "Nguyễn Văn A", "阮文A", dob, "male", nil, nil, nil, "Việt Nam", nil, nil))
+			"candidate_chinese_study_years", "version",
+		}).AddRow(10, 1, "Nguyễn Văn A", "阮文A", dob, "male", nil, nil, nil, "Việt Nam", nil, nil, 2))
 	mock.ExpectExec(`UPDATE candidate_documents`).WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 
@@ -78,8 +78,8 @@ func TestService_PatchMyProfile_RemovesAccidentalJSONQuotesFromChineseName(t *te
 			"candidate_id", "candidate_account_id", "candidate_full_name", "candidate_full_name_cn",
 			"candidate_dob", "candidate_gender", "candidate_ethnicity", "candidate_religion",
 			"candidate_birthplace", "candidate_nationality", "candidate_mother_tongue",
-			"candidate_chinese_study_years",
-		}).AddRow(10, 1, "Nguyễn Văn A", "阮文A", dob, "male", nil, nil, nil, "Việt Nam", nil, nil))
+			"candidate_chinese_study_years", "version",
+		}).AddRow(10, 1, "Nguyễn Văn A", "阮文A", dob, "male", nil, nil, nil, "Việt Nam", nil, nil, 2))
 	mock.ExpectExec(`UPDATE candidate_documents`).WithArgs(int64(10)).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 
@@ -171,8 +171,11 @@ func TestService_UploadDocument_Success(t *testing.T) {
 
 	mock.ExpectBegin()
 	mock.ExpectQuery(`INSERT INTO candidate_documents`).
-		WillReturnRows(sqlmock.NewRows([]string{"candidate_document_id", "candidate_document_candidate_id", "candidate_document_type", "candidate_document_number", "candidate_document_issue_date", "candidate_document_issue_place", "candidate_document_front_image_url", "candidate_document_back_image_url", "candidate_document_portrait_image_url", "candidate_document_verification_status", "candidate_document_rejection_reason", "candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail"}).
-			AddRow(1, 10, "cccd", "123456789", time.Now(), "Police", "http://fake.com/1", "http://fake.com/2", "http://fake.com/3", "pending", nil, nil, nil, nil))
+		WillReturnRows(sqlmock.NewRows([]string{"candidate_document_id", "candidate_document_candidate_id", "candidate_document_type", "candidate_document_number", "candidate_document_issue_date", "candidate_document_issue_place", "candidate_document_front_image_url", "candidate_document_back_image_url", "candidate_document_portrait_image_url", "candidate_document_verification_status", "candidate_document_rejection_reason", "candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail", "version"}).
+			AddRow(1, 10, "cccd", "123456789", time.Now(), "Police", "http://fake.com/1", "http://fake.com/2", "http://fake.com/3", "pending", nil, nil, nil, nil, 1))
+	mock.ExpectExec(`UPDATE candidates SET version = version \+ 1 WHERE candidate_id = \$1`).
+		WithArgs(int64(10)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
 	req := request.UploadDocumentRequestDTO{
@@ -217,14 +220,14 @@ func TestService_GetMyDocuments_Success(t *testing.T) {
 		"candidate_document_front_image_url", "candidate_document_back_image_url",
 		"candidate_document_portrait_image_url",
 		"candidate_document_verification_status", "candidate_document_rejection_reason",
-		"candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail",
+		"candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail", "version",
 	}
 	issueDate := time.Date(2021, 6, 15, 0, 0, 0, 0, time.UTC)
 	mock.ExpectQuery(`SELECT .+ FROM candidate_documents`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows(docCols).
-			AddRow(2, 10, "cccd", "001099000001", issueDate, "Police", "http://img/front2.jpg", nil, "http://img/portrait2.jpg", "verified", nil, nil, nil, nil).
-			AddRow(1, 10, "cccd", "001099000001", issueDate, "Police", "http://img/front1.jpg", nil, "http://img/portrait1.jpg", "pending", nil, nil, nil, nil))
+			AddRow(2, 10, "cccd", "001099000001", issueDate, "Police", "http://img/front2.jpg", nil, "http://img/portrait2.jpg", "verified", nil, nil, nil, nil, 1).
+			AddRow(1, 10, "cccd", "001099000001", issueDate, "Police", "http://img/front1.jpg", nil, "http://img/portrait1.jpg", "pending", nil, nil, nil, nil, 1))
 
 	docs, err := svc.GetMyDocuments(context.Background(), int64(1))
 	if err != nil {

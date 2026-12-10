@@ -44,8 +44,8 @@ func TestHandlerRegister(t *testing.T) {
 					WillReturnRows(sqlmock.NewRows([]string{
 						"account_id", "account_role_id", "account_username", "account_full_name",
 						"account_email", "account_phone", "account_status",
-						"account_last_login_at", "account_created_at", "account_updated_at",
-					}).AddRow(1, 1, "001099000001", "NGUYỄN VĂN A", "test@example.com", "0987654321", "active", nil, time.Now(), time.Now()))
+						"account_last_login_at", "account_created_at", "account_updated_at", "version",
+					}).AddRow(1, 1, "001099000001", "NGUYỄN VĂN A", "test@example.com", "0987654321", "active", nil, time.Now(), time.Now(), 1))
 
 				// Mock the commit
 				mock.ExpectCommit()
@@ -107,8 +107,8 @@ func TestHandlerRegister(t *testing.T) {
 					WillReturnRows(sqlmock.NewRows([]string{
 						"account_id", "account_role_id", "account_username", "account_full_name",
 						"account_email", "account_phone", "account_status",
-						"account_last_login_at", "account_created_at", "account_updated_at",
-					}).AddRow(2, 1, "123456789", "TRẦN THỊ B", "cmnd9@example.com", "0987654321", "active", nil, time.Now(), time.Now()))
+						"account_last_login_at", "account_created_at", "account_updated_at", "version",
+					}).AddRow(2, 1, "123456789", "TRẦN THỊ B", "cmnd9@example.com", "0987654321", "active", nil, time.Now(), time.Now(), 1))
 				mock.ExpectCommit()
 			},
 			wantStatus: http.StatusCreated,

@@ -1118,3 +1118,44 @@ func TestPrepareImage_HardRejectSavesGeminiTokens(t *testing.T) {
 		t.Fatalf("expected 0 Gemini calls for rejected image, got %d", len(ex.calls))
 	}
 }
+
+// TestPipeline_TightCropRetriesWithPadding: khi ảnh đã bị FE cắt sát thẻ (corners sát viền)
+// và model báo thiếu góc, pipeline tự thử lại 1 lần với viền đệm trung tính thay vì trả lỗi
+// ngay cho thí sinh.
+func TestPipeline_TightCropRetriesWithPadding(t *testing.T) {
+	svc, ex := makeService(testConfig(),
+		rawCCCDFront(func(r *entities.RawExtraction) {
+			r.AllCornersVisible = false
+		}),
+		rawCCCDFront(),
+	)
+
+	resp := svc.ProcessWithOptions(
+		context.Background(),
+		makeJPEGBytes(t, 900, 600),
+		"",
+		cccd.ExtractOptions{AccountID: 7, SourceImageHash: "source-hash-tight-crop"},
+	)
+	if resp.ErrorCode != 0 {
+		t.Fatalf("expected padded retry to succeed, got code=%d msg=%q", resp.ErrorCode, resp.ErrorMessage)
+	}
+	if len(ex.calls) != 2 {
+		t.Fatalf("expected exactly 2 extraction attempts (original + padded), got %d", len(ex.calls))
+	}
+}
+
+// TestPipeline_PhotoWithoutSourceHashKeepsCornerError: ảnh chụp thường (không qua crop của FE)
+// vẫn trả lỗi thiếu góc như cũ, không retry để tránh tốn token vô ích.
+func TestPipeline_PhotoWithoutSourceHashKeepsCornerError(t *testing.T) {
+	svc, ex := makeService(testConfig(), rawCCCDFront(func(r *entities.RawExtraction) {
+		r.AllCornersVisible = false
+	}))
+
+	resp := svc.Process(context.Background(), makeJPEGBytes(t, 900, 600), "")
+	if resp.ErrorCode != int(cccd.ErrCodeCardIncomplete) {
+		t.Fatalf("expected ErrCodeCardIncomplete, got %d", resp.ErrorCode)
+	}
+	if len(ex.calls) != 1 {
+		t.Fatalf("expected no padded retry without SourceImageHash, got %d calls", len(ex.calls))
+	}
+}

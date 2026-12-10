@@ -3,10 +3,39 @@
 > **Base URL:** `http://<host>:<port>/api/v1`
 > **Content-Type:** `application/json`
 > **Ngôn ngữ lỗi:** Tiếng Việt (tất cả thông báo lỗi trả về bằng Tiếng Việt)
-> **Phiên bản:** v1.2.15
+> **Phiên bản:** v1.2.19
 > **Cập nhật lần cuối:** 2026-12-10
 
 ## Changelog
+
+### v1.2.19 (2026-12-10)
+- 🔁 **Đổi nghiệp vụ hồ sơ thí sinh sang "đăng ký trước — rà soát sau"**:
+  - Thí sinh nộp hồ sơ + giấy tờ → hệ thống **khớp hồ sơ tự động** (Vision kiểm ảnh chân dung, OCR khớp CCCD) → **được đăng ký thi ngay**, không phải chờ Admin duyệt.
+  - `POST /me/registrations` **không** yêu cầu `candidate_document_verification_status = 'verified'`; trạng thái `pending`/`rejected` vẫn cho phép đăng ký.
+  - Admin rà lại thông tin, ảnh CCCD và khuôn mặt **sau**; nếu có ngoại lệ thì gửi **yêu cầu bổ sung** (`POST /admin/candidates/:id/reject` với lý do). Thí sinh nộp lại giấy tờ sẽ tạo bản ghi mới ở trạng thái `pending`/`verified` — **không khóa vĩnh viễn** và không chặn đăng ký.
+  - Frontend: bỏ redirect/khóa nút đăng ký khi hồ sơ `rejected`; thay banner "đang bị khóa" bằng "cần bổ sung — vẫn đăng ký được"; thêm thẻ **Khớp hồ sơ tự động** (Đã khớp / Đang rà soát / Cần bổ sung / Chưa nộp giấy tờ) ở trang hồ sơ thí sinh.
+
+### v1.2.18 (2026-12-10)
+- 🗓️ **Tự sinh mã đợt thi & ngày thi từ tên đợt thi**:
+  - `POST /admin/exam-periods` không còn bắt buộc `code`. Nếu `code` trống, backend lấy ngày trong `name` (hỗ trợ `09/01/2027`, `09-01-2027`, `9.1.2027`, `2027-01-09`) và sinh mã theo `dd-mm-yyyy` (vd `09-01-2027`). Tên không có ngày → fallback `HSK-<yyyy>-<mm>`.
+  - Nếu `start_date`/`end_date` trống, backend dùng luôn ngày trong tên đợt (ngày bắt đầu = ngày kết thúc = ngày thi).
+  - `POST /admin/exam-periods/:id/duplicate` cũng sinh `code` từ ngày trong tên đợt mới; nếu tên không có ngày mới dùng `<mã gốc>-COPY`.
+  - Frontend (dialog Tạo/Nhân bản/Chỉnh sửa đợt thi) tự điền mã và Ngày bắt đầu/Kết thúc ngay khi Admin nhập tên có ngày; khi sửa tên đợt, 2 ô ngày tự đồng bộ nếu Admin chưa sửa tay.
+- 🔐 **Optimistic locking hoạt động "ngầm" ở frontend**: nếu payload thiếu `version`, action của trang Kỳ thi & Ca thi tự gọi API chi tiết để lấy `version` hiện tại trước khi gửi thao tác — Admin không còn thấy thông báo "Trường version là bắt buộc…" khi chỉnh sửa thông thường.
+
+### v1.2.17 (2026-12-10)
+- 🩺 **Sửa chẩn đoán lỗi OCR khi cắt khung ảnh sát thẻ (frontend crop)**:
+  - **Worker pool giờ trả đúng mã lỗi thật**: trước đây mọi lỗi pipeline (thiếu góc thẻ, ảnh mờ, không tìm thấy thẻ…) đều bị gộp thành `error_code: "API_UNAVAILABLE"` + câu chung *"Dịch vụ bận, vui lòng thử lại hoặc nhập thủ công."* khiến thí sinh tưởng lỗi do cắt khung. Nay sự kiện `ocr_failed` giữ nguyên `error_code` dạng số (2 = thiếu góc, 3 = không thấy thẻ, 8 = ảnh hỏng/quá mờ…) và `message` tiếng Việt chi tiết từ pipeline; chỉ các lỗi mạng/transient mới dùng `API_UNAVAILABLE`.
+  - **Tự retry 1 lần với viền đệm trung tính cho ảnh đã cắt sẵn**: khi request có header `X-Source-Image-Hash` (ảnh được FE crop) và pipeline kết luận `thiếu góc`/`không thấy thẻ`, backend tự thêm viền ~3,5% màu trung tính quanh ảnh rồi gọi lại Gemini đúng 1 lần. Ảnh chụp thường (không qua crop) giữ nguyên hành vi cũ, không tốn thêm token.
+  - Response lỗi kèm warning `padded_retry` khi lần thử có viền thành công.
+
+### v1.2.16 (2026-12-10)
+- 🔒 **Optimistic Locking (`version`) toàn hệ thống — chống Lost Update giữa nhiều Quản trị viên**:
+  - Migration `000027_optimistic_locking_version` thêm cột `version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1)` cho 14 bảng khả biến (`accounts`, `candidates`, `candidate_documents`, `exam_periods`, `exam_sessions`, `exam_seats`, `exam_registrations`, `payments`, `exam_results`, `exam_recheck_requests`, `certificates`, `certificate_deliveries`, `provinces`, `wards`) kèm trigger `fn_bump_version_if_unchanged()` tự tăng version cho mọi đường ghi không tường minh (stored procedure, webhook PayOS, cron).
+  - Toàn bộ Admin endpoint cập nhật/chuyển trạng thái một bản ghi yêu cầu `"version": <int ≥ 1>` trong Request Body. Thiếu hoặc `< 1` → `400` với msg *"Trường version là bắt buộc và phải là số nguyên lớn hơn hoặc bằng 1."*
+  - Version cũ (stale) → `409 Conflict` với `code: "OPTIMISTIC_LOCK_CONFLICT"` và msg *"Dữ liệu đã được cập nhật bởi quản trị viên khác. Vui lòng tải lại dữ liệu mới nhất và thử lại."*
+  - Response DTO của các tài nguyên khả biến trả kèm `"version"` hiện tại; Admin phải gửi lại đúng giá trị này cho lần cập nhật kế tiếp.
+  - Danh sách endpoint áp dụng: `PUT /admin/exam-periods/:id`, toàn bộ `POST /admin/exam-periods/:id/{publish,unpublish,close-registration,reopen-registration,reschedule,complete,cancel}`, `PUT /admin/exam-sessions/:id`, `POST /admin/exam-sessions/:id/{publish,schedule-publish,unpublish,close-registration,reopen-registration,capacity,cancel}`, `POST /admin/candidates/:id/{approve,reject,revoke-approval,reopen-review,deactivate}`, `POST /admin/payments/:id/{confirm,cancel,mark-refund,confirm-refund,top-up,resolve-overpayment}`, `POST /admin/transactions/:id/{manual-approve,refund-mark}`, `POST /admin/registrations/:id/{cancel,transfer}`, `POST /admin/accounts/:id/{deactivate,reactivate}`, `DELETE /admin/delete-account/:id`, `POST /admin/locations/wards/:id/merge`.
 
 ### v1.2.15 (2026-12-10)
 - ⚡ **Zero-Recall OCR Buffer, Dual-Key Cache & Token-Optimized Crop Pipeline (Full-Stack)**:
@@ -312,6 +341,47 @@ Khi tạo hoặc thay đổi mật khẩu, **bắt buộc** tuân theo:
 | `409` | Conflict | Xung đột dữ liệu (tài khoản đã tồn tại, ghế đã có người giữ, v.v.) |
 | `429` | Too Many Requests | Vượt quá giới hạn rate limit |
 | `500` | Internal Server Error | Lỗi hệ thống nội bộ |
+
+### 1.8. Optimistic Locking (`version`) — Bắt buộc cho Admin mutations
+
+Mọi Admin endpoint cập nhật trường dữ liệu hoặc chuyển trạng thái **một bản ghi đơn lẻ** đều dùng cơ chế khóa lạc quan để chống *Lost Update* khi nhiều Quản trị viên thao tác đồng thời.
+
+**Quy tắc bắt buộc:**
+
+1. Admin đọc tài nguyên → Response DTO có trường `"version"` (số nguyên, bắt đầu từ `1`).
+2. Khi gửi lệnh cập nhật/hành động, **phải** gửi kèm `"version"` hiện tại trong Request Body:
+   ```json
+   { "version": 3, "name": "Đợt thi tháng 12" }
+   ```
+3. Backend kiểm tra nguyên tử `UPDATE ... SET ..., version = version + 1 WHERE id = $1 AND version = $2`:
+   - Thành công → `200/201`, `version` mới = `version + 1` trong response.
+   - `version` lệch → **`409 Conflict`** với `code: "OPTIMISTIC_LOCK_CONFLICT"`.
+4. Admin phải tải lại dữ liệu mới nhất (lấy `version` mới) rồi thử lại.
+
+**Lỗi `400` khi thiếu version:**
+
+```json
+{
+  "statusCode": 400,
+  "timestamp": "2026-12-10T20:15:00+07:00",
+  "path": "/api/v1/admin/exam-periods/10",
+  "msg": "Trường version là bắt buộc và phải là số nguyên lớn hơn hoặc bằng 1."
+}
+```
+
+**Lỗi `409` khi version đã cũ:**
+
+```json
+{
+  "statusCode": 409,
+  "timestamp": "2026-12-10T20:15:00+07:00",
+  "path": "/api/v1/admin/exam-periods/10",
+  "code": "OPTIMISTIC_LOCK_CONFLICT",
+  "msg": "Dữ liệu đã được cập nhật bởi quản trị viên khác. Vui lòng tải lại dữ liệu mới nhất và thử lại."
+}
+```
+
+> **Lưu ý:** các endpoint `POST` trước đây không yêu cầu body (publish, unpublish, approve, …) **nay bắt buộc** JSON `{"version": N}`. Webhook PayOS, stored procedure và cron tự động tăng `version` nhờ trigger `fn_bump_version_if_unchanged()`, nên nếu webhook/thí sinh vừa thay đổi bản ghi, thao tác của Admin sẽ nhận `409` chính xác thay vì ghi đè.
 
 ---
 

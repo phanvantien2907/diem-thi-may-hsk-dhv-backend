@@ -738,4 +738,3 @@ func TestSessionPublishDeniedWhenParentPeriodIsDraft(t *testing.T) {
 		t.Fatalf("parent period in published should offer publish and schedule_publish, got %v", actionsPublished)
 	}
 }
-

@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/hskvinh/backend/internal/candidate/dto/request"
+	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/middleware"
 	"github.com/hskvinh/backend/internal/utils"
 )
@@ -458,14 +459,29 @@ func (h *Handler) AdminGetCandidateAuditLogs(c *gin.Context) {
 // @Failure 403 {object} map[string]interface{} "Không có quyền truy cập"
 // @Failure 500 {object} map[string]interface{} "Lỗi hệ thống nội bộ"
 // @Router /admin/candidates/:id/approve [post]
+func (h *Handler) failReviewAction(c *gin.Context, err error) {
+	switch {
+	case exception.IsOptimisticLockConflict(err):
+		utils.OptimisticLockConflict(c)
+	case errors.Is(err, ErrCandidateNotFound):
+		utils.NotFound(c, err.Error())
+	default:
+		utils.Conflict(c, err.Error())
+	}
+}
+
 func (h *Handler) AdminApproveDocument(c *gin.Context) {
 	id, ok := utils.ParamID(c, "id")
 	if !ok {
 		utils.BadRequest(c, "ID không hợp lệ")
 		return
 	}
-	if err := h.svc.AdminApproveDocument(c.Request.Context(), utils.MustAccountID(c), id); err != nil {
-		utils.Conflict(c, err.Error())
+	var req utils.VersionRequestDTO
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
+		return
+	}
+	if err := h.svc.AdminApproveDocument(c.Request.Context(), utils.MustAccountID(c), id, req.Version); err != nil {
+		h.failReviewAction(c, err)
 		return
 	}
 	utils.OK(c, gin.H{"message": "Hồ sơ đã được duyệt"})
@@ -479,16 +495,11 @@ func (h *Handler) AdminRejectDocument(c *gin.Context) {
 		return
 	}
 	var req request.AdminRejectDocumentRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	if err := h.svc.AdminRejectDocument(c.Request.Context(), utils.MustAccountID(c), id, req); err != nil {
-		utils.Conflict(c, err.Error())
+		h.failReviewAction(c, err)
 		return
 	}
 	utils.OK(c, gin.H{"message": "Hồ sơ đã bị từ chối"})
@@ -502,16 +513,11 @@ func (h *Handler) AdminRevokeApproval(c *gin.Context) {
 		return
 	}
 	var req request.AdminRevokeApprovalRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	if err := h.svc.AdminRevokeApproval(c.Request.Context(), utils.MustAccountID(c), id, req); err != nil {
-		utils.Conflict(c, err.Error())
+		h.failReviewAction(c, err)
 		return
 	}
 	utils.OK(c, gin.H{"message": "Đã thu hồi phê duyệt hồ sơ"})
@@ -525,16 +531,11 @@ func (h *Handler) AdminReopenReview(c *gin.Context) {
 		return
 	}
 	var req request.AdminReopenReviewRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	if err := h.svc.AdminReopenReview(c.Request.Context(), utils.MustAccountID(c), id, req); err != nil {
-		utils.Conflict(c, err.Error())
+		h.failReviewAction(c, err)
 		return
 	}
 	utils.OK(c, gin.H{"message": "Đã mở lại xét duyệt hồ sơ"})

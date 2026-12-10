@@ -6,6 +6,7 @@ import (
 	"github.com/gin-gonic/gin"
 	examreq "github.com/hskvinh/backend/internal/exam/dto/request"
 	"github.com/hskvinh/backend/internal/exam/dto/response"
+	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/utils"
 )
 
@@ -15,17 +16,30 @@ type Handler struct{ svc *Service }
 // NewHandler creates an exam Handler.
 func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 
-// bindJSON binds and validates the request body, writing a 400 on failure.
+// bindJSON binds and validates the request body, writing a Vietnamese 400 on failure.
 func bindJSON(c *gin.Context, req any) bool {
 	if err := c.ShouldBindJSON(req); err != nil {
+		if utils.IsVersionValidationError(err) {
+			utils.BadRequest(c, exception.MsgInvalidVersion)
+			return false
+		}
 		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
 		return false
 	}
 	if err := utils.Validate.Struct(req); err != nil {
+		if utils.IsVersionValidationError(err) {
+			utils.BadRequest(c, exception.MsgInvalidVersion)
+			return false
+		}
 		utils.BadRequest(c, err.Error())
 		return false
 	}
 	return true
+}
+
+// bindVersionJSON binds a payload carrying a mandatory optimistic lock `version >= 1`.
+func bindVersionJSON(c *gin.Context, req any, versionVal func() int) bool {
+	return utils.BindAndValidateVersion(c, req, versionVal)
 }
 
 // optionalJSON binds the request body but tolerates an empty body (all fields optional).
@@ -51,6 +65,8 @@ func sessionIDParam(c *gin.Context, label string) (int64, bool) {
 // frontend can react to an illegal state change distinctly from a validation error.
 func failState(c *gin.Context, err error, fallback string) {
 	switch {
+	case exception.IsOptimisticLockConflict(err):
+		utils.OptimisticLockConflict(c)
 	case IsInvalidStateTransition(err):
 		utils.ConflictWithCode(c, "INVALID_STATE_TRANSITION", err.Error())
 	case IsValidationError(err):
@@ -214,7 +230,11 @@ func (h *Handler) CancelExamSession(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if err := h.svc.CancelExamSession(c.Request.Context(), id, utils.MustAccountID(c)); err != nil {
+	var req examreq.VersionRequestDTO
+	if !bindVersionJSON(c, &req, func() int { return req.Version }) {
+		return
+	}
+	if err := h.svc.CancelExamSession(c.Request.Context(), id, utils.MustAccountID(c), req.Version); err != nil {
 		failState(c, err, "Hủy ca thi thất bại")
 		return
 	}
@@ -239,7 +259,7 @@ func (h *Handler) PublishExamSession(c *gin.Context) {
 		return
 	}
 	var req examreq.PublishSessionRequestDTO
-	if !optionalJSON(c, &req) {
+	if !bindVersionJSON(c, &req, func() int { return req.Version }) {
 		return
 	}
 	res, err := h.svc.PublishExamSession(c.Request.Context(), id, utils.MustAccountID(c), req)
@@ -298,7 +318,11 @@ func (h *Handler) UnpublishExamSession(c *gin.Context) {
 	if !ok {
 		return
 	}
-	res, err := h.svc.UnpublishExamSession(c.Request.Context(), id, utils.MustAccountID(c))
+	var req examreq.VersionRequestDTO
+	if !bindVersionJSON(c, &req, func() int { return req.Version }) {
+		return
+	}
+	res, err := h.svc.UnpublishExamSession(c.Request.Context(), id, utils.MustAccountID(c), req.Version)
 	if err != nil {
 		failState(c, err, "Thu hồi công khai ca thi thất bại")
 		return
@@ -323,7 +347,7 @@ func (h *Handler) AdminCloseSessionRegistration(c *gin.Context) {
 		return
 	}
 	var req examreq.CloseRegistrationRequestDTO
-	if !optionalJSON(c, &req) {
+	if !bindVersionJSON(c, &req, func() int { return req.Version }) {
 		return
 	}
 	res, err := h.svc.CloseSessionRegistration(c.Request.Context(), id, utils.MustAccountID(c), req)
@@ -351,7 +375,7 @@ func (h *Handler) AdminReopenSessionRegistration(c *gin.Context) {
 		return
 	}
 	var req examreq.ReopenSessionRegistrationRequestDTO
-	if !optionalJSON(c, &req) {
+	if !bindVersionJSON(c, &req, func() int { return req.Version }) {
 		return
 	}
 	res, err := h.svc.ReopenSessionRegistration(c.Request.Context(), id, utils.MustAccountID(c), req)
@@ -593,7 +617,11 @@ func (h *Handler) AdminPublishExamPeriod(c *gin.Context) {
 	if !ok {
 		return
 	}
-	res, err := h.svc.AdminPublishExamPeriod(c.Request.Context(), id, utils.MustAccountID(c))
+	var req examreq.VersionRequestDTO
+	if !bindVersionJSON(c, &req, func() int { return req.Version }) {
+		return
+	}
+	res, err := h.svc.AdminPublishExamPeriod(c.Request.Context(), id, utils.MustAccountID(c), req.Version)
 	if err != nil {
 		failState(c, err, "Công bố đợt thi thất bại")
 		return
@@ -616,7 +644,11 @@ func (h *Handler) AdminUnpublishExamPeriod(c *gin.Context) {
 	if !ok {
 		return
 	}
-	res, err := h.svc.AdminUnpublishExamPeriod(c.Request.Context(), id, utils.MustAccountID(c))
+	var req examreq.VersionRequestDTO
+	if !bindVersionJSON(c, &req, func() int { return req.Version }) {
+		return
+	}
+	res, err := h.svc.AdminUnpublishExamPeriod(c.Request.Context(), id, utils.MustAccountID(c), req.Version)
 	if err != nil {
 		failState(c, err, "Thu hồi công bố đợt thi thất bại")
 		return
@@ -641,7 +673,7 @@ func (h *Handler) AdminClosePeriodRegistration(c *gin.Context) {
 		return
 	}
 	var req examreq.CloseRegistrationRequestDTO
-	if !optionalJSON(c, &req) {
+	if !bindVersionJSON(c, &req, func() int { return req.Version }) {
 		return
 	}
 	res, err := h.svc.AdminCloseRegistration(c.Request.Context(), id, utils.MustAccountID(c), req)
@@ -695,7 +727,11 @@ func (h *Handler) AdminCompleteExamPeriod(c *gin.Context) {
 	if !ok {
 		return
 	}
-	res, err := h.svc.AdminCompleteExamPeriod(c.Request.Context(), id, utils.MustAccountID(c))
+	var req examreq.VersionRequestDTO
+	if !bindVersionJSON(c, &req, func() int { return req.Version }) {
+		return
+	}
+	res, err := h.svc.AdminCompleteExamPeriod(c.Request.Context(), id, utils.MustAccountID(c), req.Version)
 	if err != nil {
 		failState(c, err, "Hoàn tất đợt thi thất bại")
 		return

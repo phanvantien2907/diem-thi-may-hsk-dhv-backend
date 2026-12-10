@@ -2,9 +2,10 @@ package response
 
 // ProvinceResponseDTO is the public province representation.
 type ProvinceResponseDTO struct {
-	ID   int64  `json:"id"`
-	Code string `json:"code"`
-	Name string `json:"name"`
+	ID      int64  `json:"id"`
+	Code    string `json:"code"`
+	Name    string `json:"name"`
+	Version int    `json:"version"`
 }
 
 // ProvinceStatsResponseDTO holds one row from the candidates-by-province report.

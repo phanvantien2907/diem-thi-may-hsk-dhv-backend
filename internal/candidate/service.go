@@ -24,6 +24,7 @@ import (
 	"github.com/hskvinh/backend/internal/candidate/dto/response"
 	"github.com/hskvinh/backend/internal/candidate/entities"
 	"github.com/hskvinh/backend/internal/candidate/enum"
+	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/middleware"
 	"github.com/hskvinh/backend/internal/notification"
 	"github.com/hskvinh/backend/internal/utils"
@@ -271,7 +272,7 @@ func scanCandidate(row *sql.Row, e *entities.CandidateEntity) error {
 		&e.CandidateDOB, &e.CandidateGender,
 		&e.CandidateEthnicity, &e.CandidateReligion, &e.CandidateBirthplace,
 		&e.CandidateNationality, &e.CandidateMotherTongue,
-		&e.CandidateChineseStudyYears,
+		&e.CandidateChineseStudyYears, &e.Version,
 	)
 }
 
@@ -281,7 +282,7 @@ const candidateSelectCols = `
 	candidate_dob, candidate_gender,
 	candidate_ethnicity, candidate_religion, candidate_birthplace,
 	candidate_nationality, candidate_mother_tongue,
-	candidate_chinese_study_years`
+	candidate_chinese_study_years, version`
 
 // docSelectCols is the SELECT list for a document (no is_deleted/deleted_at).
 const docSelectCols = `
@@ -291,7 +292,7 @@ const docSelectCols = `
 	candidate_document_front_image_url, candidate_document_back_image_url,
 	candidate_document_portrait_image_url,
 	candidate_document_verification_status, candidate_document_rejection_reason,
-	candidate_document_ward_id, (SELECT ward_province_id FROM wards WHERE ward_id = candidate_document_ward_id) AS candidate_document_province_id, candidate_document_address_detail`
+	candidate_document_ward_id, (SELECT ward_province_id FROM wards WHERE ward_id = candidate_document_ward_id) AS candidate_document_province_id, candidate_document_address_detail, version`
 
 func scanDocument(row *sql.Row, e *entities.CandidateDocumentEntity) error {
 	return row.Scan(
@@ -301,7 +302,7 @@ func scanDocument(row *sql.Row, e *entities.CandidateDocumentEntity) error {
 		&e.CandidateDocumentFrontImageURL, &e.CandidateDocumentBackImageURL,
 		&e.CandidateDocumentPortraitImageURL,
 		&e.CandidateDocumentVerificationStatus, &e.CandidateDocumentRejectionReason,
-		&e.CandidateDocumentWardID, &e.CandidateDocumentProvinceID, &e.CandidateDocumentAddressDetail,
+		&e.CandidateDocumentWardID, &e.CandidateDocumentProvinceID, &e.CandidateDocumentAddressDetail, &e.Version,
 	)
 }
 
@@ -443,7 +444,7 @@ func (s *Service) GetMyDocuments(ctx context.Context, accountID int64) ([]entiti
 			&d.CandidateDocumentFrontImageURL, &d.CandidateDocumentBackImageURL,
 			&d.CandidateDocumentPortraitImageURL,
 			&d.CandidateDocumentVerificationStatus, &d.CandidateDocumentRejectionReason,
-			&d.CandidateDocumentWardID, &d.CandidateDocumentProvinceID, &d.CandidateDocumentAddressDetail,
+			&d.CandidateDocumentWardID, &d.CandidateDocumentProvinceID, &d.CandidateDocumentAddressDetail, &d.Version,
 		); err != nil {
 			return nil, fmt.Errorf("candidate: scan document: %w", err)
 		}
@@ -511,7 +512,8 @@ func (s *Service) PatchMyProfile(ctx context.Context, accountID int64, req reque
 		    candidate_ethnicity           = COALESCE(NULLIF($3,''), candidate_ethnicity),
 		    candidate_religion            = COALESCE(NULLIF($4,''), candidate_religion),
 		    candidate_nationality         = COALESCE(NULLIF($5,''), candidate_nationality),
-		    candidate_chinese_study_years = COALESCE($6, candidate_chinese_study_years)
+		    candidate_chinese_study_years = COALESCE($6, candidate_chinese_study_years),
+		    version                       = version + 1
 		WHERE candidate_id = $7 AND candidate_is_deleted = FALSE
 		RETURNING `+candidateSelectCols,
 		req.FullName, req.FullNameCN, req.Ethnicity, req.Religion, req.Nationality,
@@ -528,7 +530,8 @@ func (s *Service) PatchMyProfile(ctx context.Context, accountID int64, req reque
 	_, _ = tx.ExecContext(ctx, `
 		UPDATE candidate_documents
 		SET candidate_document_verification_status = 'pending',
-		    candidate_document_rejection_reason    = NULL
+		    candidate_document_rejection_reason    = NULL,
+		    version                                = version + 1
 		WHERE candidate_document_candidate_id = $1
 		  AND candidate_document_is_deleted   = FALSE
 		  AND candidate_document_verification_status != 'pending'`,
@@ -657,6 +660,14 @@ func (s *Service) UploadDocument(ctx context.Context, accountID int64, req reque
 		return response.DocumentResponseDTO{}, fmt.Errorf("candidate: upload document: %w", err)
 	}
 
+	// Bump aggregate candidate version so concurrent admin approvals against an older version fail safely (anti-ABA).
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE candidates SET version = version + 1 WHERE candidate_id = $1 AND candidate_is_deleted = FALSE`,
+		candidateID,
+	); err != nil {
+		return response.DocumentResponseDTO{}, fmt.Errorf("candidate: bump version on upload: %w", err)
+	}
+
 	newVal, _ := json.Marshal(map[string]any{"doc_type": string(e.CandidateDocumentType), "doc_number": e.CandidateDocumentNumber, "verification_status": e.CandidateDocumentVerificationStatus})
 	if s.auditSvc != nil {
 		_ = s.auditSvc.Log(ctx, tx, auditreq.CreateAuditLogRequestDTO{
@@ -765,7 +776,8 @@ func (s *Service) AdminListCandidatesFiltered(ctx context.Context, req request.A
 					candidate_document_rejection_reason,
 					candidate_document_ward_id,
 					(SELECT ward_province_id FROM wards WHERE ward_id = candidate_document_ward_id) AS province_id,
-					candidate_document_address_detail
+					candidate_document_address_detail,
+					version AS doc_version
 				FROM candidate_documents
 				WHERE candidate_document_is_deleted = FALSE
 				ORDER BY candidate_document_candidate_id, candidate_document_created_at DESC
@@ -799,14 +811,14 @@ func (s *Service) AdminListCandidatesFiltered(ctx context.Context, req request.A
 			       c.candidate_full_name_cn, c.candidate_dob, c.candidate_gender,
 			       c.candidate_ethnicity, c.candidate_religion, c.candidate_birthplace,
 			       c.candidate_nationality, c.candidate_mother_tongue,
-			       c.candidate_chinese_study_years,
+			       c.candidate_chinese_study_years, c.version, a.version,
 			       a.account_phone, a.account_email, lr.exam_type_name,
 			       ld.candidate_document_id, ld.candidate_id, ld.candidate_document_type,
 			       ld.candidate_document_number, ld.candidate_document_issue_date,
 			       ld.candidate_document_issue_place, ld.candidate_document_front_image_url,
 			       ld.candidate_document_back_image_url, ld.candidate_document_portrait_image_url,
 			       ld.status, ld.candidate_document_rejection_reason, ld.candidate_document_ward_id,
-			       ld.province_id, ld.candidate_document_address_detail
+			       ld.province_id, ld.candidate_document_address_detail, ld.doc_version
 			FROM candidates c
 			JOIN accounts a ON a.account_id = c.candidate_account_id
 			  AND a.account_is_deleted = FALSE
@@ -823,7 +835,8 @@ func (s *Service) AdminListCandidatesFiltered(ctx context.Context, req request.A
 	items := make([]response.AdminCandidateResponseDTO, 0, req.Limit)
 	for rows.Next() {
 		var c entities.CandidateEntity
-		var docID, docCandidateID, docWardID, docProvinceID sql.NullInt64
+		var accountVersion int
+		var docID, docCandidateID, docWardID, docProvinceID, docVersion sql.NullInt64
 		var docType, docNumber, docIssuePlace, docFrontURL, docBackURL, docPortraitURL sql.NullString
 		var docIssueDate sql.NullTime
 		var docStatus, rejectionReason sql.NullString
@@ -833,14 +846,15 @@ func (s *Service) AdminListCandidatesFiltered(ctx context.Context, req request.A
 			&c.CandidateFullNameCN, &c.CandidateDOB, &c.CandidateGender,
 			&c.CandidateEthnicity, &c.CandidateReligion, &c.CandidateBirthplace,
 			&c.CandidateNationality, &c.CandidateMotherTongue,
-			&c.CandidateChineseStudyYears, &phone, &email, &examLevel,
+			&c.CandidateChineseStudyYears, &c.Version, &accountVersion, &phone, &email, &examLevel,
 			&docID, &docCandidateID, &docType, &docNumber, &docIssueDate,
 			&docIssuePlace, &docFrontURL, &docBackURL, &docPortraitURL,
-			&docStatus, &rejectionReason, &docWardID, &docProvinceID, &docAddressDetail,
+			&docStatus, &rejectionReason, &docWardID, &docProvinceID, &docAddressDetail, &docVersion,
 		); err != nil {
 			return nil, utils.Meta{}, fmt.Errorf("candidate: admin filtered scan: %w", err)
 		}
 		dto := ToAdminCandidateResponseDTO(c)
+		dto.AccountVersion = accountVersion
 		if phone.Valid {
 			maskedPhone := MaskPhoneNumber(phone.String)
 			dto.Phone = &maskedPhone
@@ -878,6 +892,9 @@ func (s *Service) AdminListCandidatesFiltered(ctx context.Context, req request.A
 			}
 			if rejectionReason.Valid {
 				doc.CandidateDocumentRejectionReason = &rejectionReason.String
+			}
+			if docVersion.Valid {
+				doc.Version = int(docVersion.Int64)
 			}
 			docDTO := ToAdminMaskedDocumentResponseDTO(doc)
 			dto.LatestDocument = &docDTO
@@ -1220,9 +1237,14 @@ func (s *Service) AdminGetCandidate(ctx context.Context, candidateID int64, admi
 	}
 
 	var c entities.CandidateEntity
+	var accountVersion int
 	var phone, email, examLevel sql.NullString
 	err := s.db.QueryRowContext(ctx, `
-		SELECT `+candidateSelectCols+`, a.account_phone, a.account_email,
+		SELECT c.candidate_id, c.candidate_account_id, c.candidate_full_name, c.candidate_full_name_cn,
+		       c.candidate_dob, c.candidate_gender,
+		       c.candidate_ethnicity, c.candidate_religion, c.candidate_birthplace,
+		       c.candidate_nationality, c.candidate_mother_tongue,
+		       c.candidate_chinese_study_years, c.version, a.version, a.account_phone, a.account_email,
 		       (
 		         SELECT et.exam_type_name
 		         FROM exam_registrations er
@@ -1243,7 +1265,7 @@ func (s *Service) AdminGetCandidate(ctx context.Context, candidateID int64, admi
 		&c.CandidateID, &c.CandidateAccountID, &c.CandidateFullName, &c.CandidateFullNameCN,
 		&c.CandidateDOB, &c.CandidateGender, &c.CandidateEthnicity, &c.CandidateReligion,
 		&c.CandidateBirthplace, &c.CandidateNationality, &c.CandidateMotherTongue,
-		&c.CandidateChineseStudyYears, &phone, &email, &examLevel,
+		&c.CandidateChineseStudyYears, &c.Version, &accountVersion, &phone, &email, &examLevel,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return response.AdminCandidateResponseDTO{}, ErrCandidateNotFound
@@ -1253,6 +1275,7 @@ func (s *Service) AdminGetCandidate(ctx context.Context, candidateID int64, admi
 	}
 
 	dto := ToAdminCandidateResponseDTO(c)
+	dto.AccountVersion = accountVersion
 	if phone.Valid {
 		dto.Phone = &phone.String
 	}
@@ -1311,14 +1334,42 @@ func (s *Service) AdminGetCandidate(ctx context.Context, candidateID int64, admi
 	return dto, nil
 }
 
+// bumpCandidateVersion enforces aggregate optimistic concurrency on `candidates.version` inside tx:
+//   - returns ErrCandidateNotFound (HTTP 404) if candidateID does not exist or is soft-deleted
+//   - returns exception.ErrOptimisticLockConflict (HTTP 409) if `version` does not match expectedVersion
+func (s *Service) bumpCandidateVersion(ctx context.Context, tx *sql.Tx, candidateID int64, expectedVersion int) error {
+	if expectedVersion < 1 {
+		return errors.New(exception.MsgInvalidVersion)
+	}
+	res, err := tx.ExecContext(ctx,
+		`UPDATE candidates SET version = version + 1 WHERE candidate_id = $1 AND candidate_is_deleted = FALSE AND version = $2`,
+		candidateID, expectedVersion,
+	)
+	if err != nil {
+		return fmt.Errorf("candidate: check version: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("candidate: version rows affected: %w", err)
+	}
+	if n == 0 {
+		return utils.DisambiguateZeroRows(ctx, tx,
+			`SELECT EXISTS(SELECT 1 FROM candidates WHERE candidate_id = $1 AND candidate_is_deleted = FALSE)`,
+			candidateID, ErrCandidateNotFound,
+		)
+	}
+	return nil
+}
+
 // AdminApproveDocument sets the latest pending document status to 'verified'.
 // Enforces:
+//  0. Aggregate Optimistic Locking on `candidates.version` (prevents stale admin writes & ABA document replacement).
 //  1. 5-minute Soft-Lock ownership check (prevents concurrent admin collisions).
 //  2. Approval Gatekeeping (Proof-of-View: admin must have inspected the detail view and photos first).
 //  3. Strict State Machine (only 'pending' -> 'verified'; 'rejected' -> 'verified' is forbidden).
 //  4. Hard-Blocker Duplicate ID Validation (fails with 409 if another active candidate holds the same document number).
 //  5. Conditional Optimistic Locking (WHERE id = $1 AND status = 'pending').
-func (s *Service) AdminApproveDocument(ctx context.Context, adminID, candidateID int64) error {
+func (s *Service) AdminApproveDocument(ctx context.Context, adminID, candidateID int64, expectedVersion int) error {
 	if err := s.checkSoftLock(ctx, candidateID, adminID); err != nil {
 		return err
 	}
@@ -1331,6 +1382,10 @@ func (s *Service) AdminApproveDocument(ctx context.Context, adminID, candidateID
 		return fmt.Errorf("candidate: begin tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
+
+	if err := s.bumpCandidateVersion(ctx, tx, candidateID, expectedVersion); err != nil {
+		return err
+	}
 
 	// 1. Lock and inspect the latest active document
 	var (
@@ -1408,7 +1463,8 @@ func (s *Service) AdminApproveDocument(ctx context.Context, adminID, candidateID
 	res, err := tx.ExecContext(ctx, `
 		UPDATE candidate_documents
 		SET candidate_document_verification_status = 'verified',
-		    candidate_document_rejection_reason    = NULL
+		    candidate_document_rejection_reason    = NULL,
+		    version                                = version + 1
 		WHERE candidate_document_id = $1
 		  AND candidate_document_candidate_id = $2
 		  AND candidate_document_is_deleted   = FALSE
@@ -1464,10 +1520,15 @@ func (s *Service) AdminRejectDocument(ctx context.Context, adminID, candidateID 
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	if err := s.bumpCandidateVersion(ctx, tx, candidateID, req.Version); err != nil {
+		return err
+	}
+
 	res, err := tx.ExecContext(ctx, `
 		UPDATE candidate_documents
 		SET candidate_document_verification_status = 'rejected',
-		    candidate_document_rejection_reason    = $2
+		    candidate_document_rejection_reason    = $2,
+		    version                                = version + 1
 		WHERE candidate_document_candidate_id = $1
 		  AND candidate_document_is_deleted   = FALSE
 		  AND candidate_document_verification_status = 'pending'
@@ -1529,11 +1590,16 @@ func (s *Service) AdminRevokeApproval(ctx context.Context, adminID, candidateID 
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	// 1. Optimistic Lock: only transition 'verified' -> 'rejected'
+	// 1. Optimistic Lock: verify aggregate candidate version & transition 'verified' -> 'rejected'
+	if err := s.bumpCandidateVersion(ctx, tx, candidateID, req.Version); err != nil {
+		return err
+	}
+
 	res, err := tx.ExecContext(ctx, `
 		UPDATE candidate_documents
 		SET candidate_document_verification_status = 'rejected',
-		    candidate_document_rejection_reason    = $2
+		    candidate_document_rejection_reason    = $2,
+		    version                                = version + 1
 		WHERE candidate_document_candidate_id = $1
 		  AND candidate_document_is_deleted   = FALSE
 		  AND candidate_document_verification_status = 'verified'
@@ -1703,10 +1769,15 @@ func (s *Service) AdminReopenReview(ctx context.Context, adminID, candidateID in
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	if err := s.bumpCandidateVersion(ctx, tx, candidateID, req.Version); err != nil {
+		return err
+	}
+
 	res, err := tx.ExecContext(ctx, `
 		UPDATE candidate_documents
 		SET candidate_document_verification_status = 'pending',
-		    candidate_document_rejection_reason    = NULL
+		    candidate_document_rejection_reason    = NULL,
+		    version                                = version + 1
 		WHERE candidate_document_candidate_id = $1
 		  AND candidate_document_is_deleted   = FALSE
 		  AND candidate_document_verification_status = 'rejected'

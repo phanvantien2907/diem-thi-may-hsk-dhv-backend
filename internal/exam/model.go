@@ -24,6 +24,7 @@ type ExamPeriodEntity struct {
 	ExamPeriodDeletedAt            *time.Time
 	ExamPeriodCreatedAt            time.Time
 	ExamPeriodUpdatedAt            time.Time
+	Version                        int
 }
 
 // ExamTypeEntity mirrors the exam_types table 1:1.
@@ -57,6 +58,7 @@ type ExamSessionEntity struct {
 	ExamSessionIsDeleted            bool
 	ExamSessionCreatedAt            time.Time
 	ExamSessionUpdatedAt            time.Time
+	Version                         int
 }
 
 // ExamSeatEntity mirrors the exam_seats table 1:1.
@@ -69,4 +71,5 @@ type ExamSeatEntity struct {
 	ExamSeatIsDeleted     bool
 	ExamSeatCreatedAt     time.Time
 	ExamSeatUpdatedAt     time.Time
+	Version               int
 }

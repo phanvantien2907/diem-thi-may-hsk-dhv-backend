@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/hskvinh/backend/internal/auth/dto/request"
+	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/utils"
 )
 
@@ -409,16 +410,13 @@ func (h *Handler) AdminDeleteAccount(c *gin.Context) {
 		return
 	}
 	var req request.DeactivateAccountByAdminRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Vui lòng cung cấp thông tin xác nhận vô hiệu hóa tài khoản (confirm_account_id, confirm_identity, reason)")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	if err := h.svc.SoftDeleteAccountByAdmin(c.Request.Context(), utils.MustAccountID(c), targetID, req); err != nil {
 		switch {
+		case exception.IsOptimisticLockConflict(err):
+			utils.OptimisticLockConflict(c)
 		case errors.Is(err, ErrDeactivationBlockedByPaidRegistration):
 			utils.Conflict(c, err.Error())
 		case errors.Is(err, ErrAccountNotFound):
@@ -439,16 +437,13 @@ func (h *Handler) AdminDeactivateCandidate(c *gin.Context) {
 		return
 	}
 	var req request.DeactivateAccountByAdminRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Vui lòng cung cấp thông tin xác nhận vô hiệu hóa tài khoản (confirm_account_id, confirm_identity, reason)")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	if err := h.svc.DeactivateCandidateByAdmin(c.Request.Context(), utils.MustAccountID(c), targetID, req); err != nil {
 		switch {
+		case exception.IsOptimisticLockConflict(err):
+			utils.OptimisticLockConflict(c)
 		case errors.Is(err, ErrDeactivationBlockedByPaidRegistration):
 			utils.Conflict(c, err.Error())
 		case errors.Is(err, ErrAccountNotFound):
@@ -469,20 +464,18 @@ func (h *Handler) AdminReactivateAccount(c *gin.Context) {
 		return
 	}
 	var req request.ReactivateAccountByAdminRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	if err := h.svc.ReactivateAccountByAdmin(c.Request.Context(), utils.MustAccountID(c), targetID, req); err != nil {
-		if errors.Is(err, ErrAccountNotFound) {
+		switch {
+		case exception.IsOptimisticLockConflict(err):
+			utils.OptimisticLockConflict(c)
+		case errors.Is(err, ErrAccountNotFound):
 			utils.NotFound(c, err.Error())
-			return
+		default:
+			utils.BadRequest(c, err.Error())
 		}
-		utils.BadRequest(c, err.Error())
 		return
 	}
 	utils.OK(c, gin.H{"message": "Đã kích hoạt lại tài khoản thành công"})

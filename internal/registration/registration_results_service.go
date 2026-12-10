@@ -20,6 +20,7 @@ import (
 	"github.com/hskvinh/backend/internal/candidate"
 	"github.com/hskvinh/backend/internal/exam"
 	examenum "github.com/hskvinh/backend/internal/exam/enum"
+	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/notification"
 	payreq "github.com/hskvinh/backend/internal/payment/dto/request"
 	"github.com/hskvinh/backend/internal/registration/dto/request"
@@ -861,6 +862,7 @@ func (s *Service) ListSlotRegistrations(ctx context.Context, sessionID int64, re
 			seat.exam_seat_number,
 			seat.exam_seat_status,
 			er.exam_registration_status,
+			er.version,
 			er.exam_registration_registered_at,
 			er.exam_registration_is_attended,
 			c.candidate_id,
@@ -918,6 +920,7 @@ func (s *Service) ListSlotRegistrations(ctx context.Context, sessionID int64, re
 			&item.SeatNumber,
 			&item.SeatStatus,
 			&item.RegistrationStatus,
+			&item.Version,
 			&item.RegisteredAt,
 			&item.IsAttended,
 			&item.CandidateID,
@@ -1014,6 +1017,17 @@ func (s *Service) ListSlotRegistrations(ctx context.Context, sessionID int64, re
 
 // AdminCancelRegistration cancels a candidate's registration, releases the seat,
 // and triggers the existing payment refund workflow when a payment exists.
+// assertRegistrationVersion enforces the optimistic-lock contract on an admin registration action.
+func assertRegistrationVersion(current, expected int) error {
+	if expected < 1 {
+		return errors.New(exception.MsgInvalidVersion)
+	}
+	if current != expected {
+		return exception.ErrOptimisticLockConflict
+	}
+	return nil
+}
+
 func (s *Service) AdminCancelRegistration(ctx context.Context, registrationID, adminID int64, req request.AdminCancelRegistrationRequestDTO) (response.AdminCancelRegistrationResponseDTO, error) {
 	reason := strings.TrimSpace(req.Reason)
 	if len(reason) < 3 {
@@ -1022,22 +1036,26 @@ func (s *Service) AdminCancelRegistration(ctx context.Context, registrationID, a
 
 	// Check if there is an active payment record for this registration
 	var (
-		sessionID     int64
-		seatID        int64
-		regStatus     string
-		paymentID     sql.NullInt64
-		paymentStatus sql.NullString
+		sessionID      int64
+		seatID         int64
+		regStatus      string
+		regVersion     int
+		paymentID      sql.NullInt64
+		paymentStatus  sql.NullString
+		paymentVersion sql.NullInt64
 	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT
 			er.exam_registration_exam_session_id,
 			er.exam_registration_exam_seat_id,
 			er.exam_registration_status,
+			er.version,
 			lp.payment_id,
-			lp.payment_status
+			lp.payment_status,
+			lp.version
 		FROM exam_registrations er
 		LEFT JOIN LATERAL (
-			SELECT payment_id, payment_status
+			SELECT payment_id, payment_status, version
 			FROM payments
 			WHERE payment_exam_registration_id = er.exam_registration_id
 			  AND payment_is_deleted = FALSE
@@ -1046,12 +1064,15 @@ func (s *Service) AdminCancelRegistration(ctx context.Context, registrationID, a
 		) lp ON TRUE
 		WHERE er.exam_registration_id = $1
 		  AND er.exam_registration_is_deleted = FALSE`, registrationID,
-	).Scan(&sessionID, &seatID, &regStatus, &paymentID, &paymentStatus)
+	).Scan(&sessionID, &seatID, &regStatus, &regVersion, &paymentID, &paymentStatus, &paymentVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return response.AdminCancelRegistrationResponseDTO{}, errors.New("Không tìm thấy phiếu đăng ký")
 	}
 	if err != nil {
 		return response.AdminCancelRegistrationResponseDTO{}, fmt.Errorf("registration: admin cancel lookup: %w", err)
+	}
+	if err := assertRegistrationVersion(regVersion, req.Version); err != nil {
+		return response.AdminCancelRegistrationResponseDTO{}, err
 	}
 
 	if regStatus == "cancelled" {
@@ -1068,6 +1089,7 @@ func (s *Service) AdminCancelRegistration(ctx context.Context, registrationID, a
 			evidence = []string{"https://res.cloudinary.com/hskvinh/image/upload/v1/system/admin_registration_cancel.png"}
 		}
 		payDTO, err := s.paymentSvc.AdminCancelPaymentAs(ctx, paymentID.Int64, adminID, payreq.AdminCancelPaymentRequestDTO{
+			Version:      int(paymentVersion.Int64),
 			Reason:       reason,
 			EvidenceURLs: evidence,
 		})
@@ -1112,18 +1134,22 @@ func (s *Service) AdminCancelRegistration(ctx context.Context, registrationID, a
 
 	var examDate time.Time
 	var examPassed bool
+	var lockedVersion int
 	if err := tx.QueryRowContext(ctx, `
 		SELECT er.exam_registration_exam_seat_id, er.exam_registration_status,
-		       es.exam_session_date, es.exam_session_date <= CURRENT_DATE
+		       es.exam_session_date, es.exam_session_date <= CURRENT_DATE, er.version
 		FROM exam_registrations er
 		JOIN exam_sessions es ON es.exam_session_id = er.exam_registration_exam_session_id
 		                     AND es.exam_session_is_deleted = FALSE
 		WHERE er.exam_registration_id = $1 AND er.exam_registration_is_deleted = FALSE
 		FOR UPDATE OF er, es`, registrationID,
-	).Scan(&seatID, &regStatus, &examDate, &examPassed); errors.Is(err, sql.ErrNoRows) {
+	).Scan(&seatID, &regStatus, &examDate, &examPassed, &lockedVersion); errors.Is(err, sql.ErrNoRows) {
 		return response.AdminCancelRegistrationResponseDTO{}, errors.New("Không tìm thấy phiếu đăng ký")
 	} else if err != nil {
 		return response.AdminCancelRegistrationResponseDTO{}, fmt.Errorf("registration: admin cancel lock: %w", err)
+	}
+	if lockedVersion != regVersion {
+		return response.AdminCancelRegistrationResponseDTO{}, exception.ErrOptimisticLockConflict
 	}
 
 	if examPassed {
@@ -1135,8 +1161,9 @@ func (s *Service) AdminCancelRegistration(ctx context.Context, registrationID, a
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE exam_registrations
-		SET exam_registration_status = 'cancelled', exam_registration_updated_at = NOW()
-		WHERE exam_registration_id = $1`, registrationID); err != nil {
+		SET exam_registration_status = 'cancelled', exam_registration_updated_at = NOW(),
+		    version = version + 1
+		WHERE exam_registration_id = $1 AND version = $2`, registrationID, regVersion); err != nil {
 		return response.AdminCancelRegistrationResponseDTO{}, fmt.Errorf("registration: admin cancel update reg: %w", err)
 	}
 
@@ -1189,25 +1216,37 @@ func (s *Service) AdminCancelRegistration(ctx context.Context, registrationID, a
 // AdminTransferRegistration switches a candidate's registration to another exam slot
 // by reusing the PostgreSQL function fn_transfer_registration.
 func (s *Service) AdminTransferRegistration(ctx context.Context, registrationID, adminID int64, req request.AdminTransferRegistrationRequestDTO) (response.ExamRegistrationResponseDTO, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return response.ExamRegistrationResponseDTO{}, fmt.Errorf("registration: transfer begin tx: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
 	var (
 		candidateID  int64
 		oldSessionID int64
 		oldSeatID    int64
+		regVersion   int
 	)
-	err := s.db.QueryRowContext(ctx, `
-		SELECT exam_registration_candidate_id, exam_registration_exam_session_id, exam_registration_exam_seat_id
+	err = tx.QueryRowContext(ctx, `
+		SELECT exam_registration_candidate_id, exam_registration_exam_session_id,
+		       exam_registration_exam_seat_id, version
 		FROM exam_registrations
-		WHERE exam_registration_id = $1 AND exam_registration_is_deleted = FALSE`, registrationID,
-	).Scan(&candidateID, &oldSessionID, &oldSeatID)
+		WHERE exam_registration_id = $1 AND exam_registration_is_deleted = FALSE
+		FOR UPDATE`, registrationID,
+	).Scan(&candidateID, &oldSessionID, &oldSeatID, &regVersion)
 	if errors.Is(err, sql.ErrNoRows) {
 		return response.ExamRegistrationResponseDTO{}, errors.New("Không tìm thấy phiếu đăng ký")
 	}
 	if err != nil {
 		return response.ExamRegistrationResponseDTO{}, fmt.Errorf("registration: lookup before admin transfer: %w", err)
 	}
+	if err := assertRegistrationVersion(regVersion, req.Version); err != nil {
+		return response.ExamRegistrationResponseDTO{}, err
+	}
 
 	var updatedRegID int64
-	err = s.db.QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		"SELECT fn_transfer_registration($1, $2, $3, 15)",
 		registrationID, req.NewExamSessionID, candidateID,
 	).Scan(&updatedRegID)
@@ -1224,6 +1263,9 @@ func (s *Service) AdminTransferRegistration(ctx context.Context, registrationID,
 			return response.ExamRegistrationResponseDTO{}, mapped
 		}
 		return response.ExamRegistrationResponseDTO{}, fmt.Errorf("registration: admin transfer: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return response.ExamRegistrationResponseDTO{}, fmt.Errorf("registration: admin transfer commit: %w", err)
 	}
 
 	var e entities.ExamRegistrationEntity

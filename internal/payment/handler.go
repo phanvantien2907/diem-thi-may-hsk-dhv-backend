@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/payment/dto/request"
 	"github.com/hskvinh/backend/internal/utils"
 )
@@ -209,16 +210,15 @@ func (h *Handler) AdminConfirmPayment(c *gin.Context) {
 		return
 	}
 	var req request.AdminConfirmPaymentRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	result, err := h.svc.AdminConfirmPaymentAs(c.Request.Context(), id, utils.MustAccountID(c), req)
 	if err != nil {
+		if exception.IsOptimisticLockConflict(err) {
+			utils.OptimisticLockConflict(c)
+			return
+		}
 		errMsg := err.Error()
 		if errMsg == "Không tìm thấy giao dịch" {
 			utils.NotFound(c, errMsg)
@@ -280,16 +280,15 @@ func (h *Handler) AdminMarkRefund(c *gin.Context) {
 		return
 	}
 	var req request.AdminMarkRefundRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	result, err := h.svc.AdminMarkRefund(c.Request.Context(), id, utils.MustAccountID(c), req)
 	if err != nil {
+		if exception.IsOptimisticLockConflict(err) {
+			utils.OptimisticLockConflict(c)
+			return
+		}
 		msg := err.Error()
 		if msg == "Không tìm thấy giao dịch" {
 			utils.NotFound(c, msg)
@@ -327,16 +326,15 @@ func (h *Handler) AdminCancelPayment(c *gin.Context) {
 		return
 	}
 	var req request.AdminCancelPaymentRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	result, err := h.svc.AdminCancelPaymentAs(c.Request.Context(), id, utils.MustAccountID(c), req)
 	if err != nil {
+		if exception.IsOptimisticLockConflict(err) {
+			utils.OptimisticLockConflict(c)
+			return
+		}
 		errMsg := err.Error()
 		if errMsg == "Không tìm thấy giao dịch" {
 			utils.NotFound(c, errMsg)
@@ -396,16 +394,15 @@ func (h *Handler) AdminTopUpPayment(c *gin.Context) {
 		return
 	}
 	var req request.AdminTopUpPaymentRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	res, err := h.svc.AdminTopUpPayment(c.Request.Context(), id, utils.MustAccountID(c), req)
 	if err != nil {
+		if exception.IsOptimisticLockConflict(err) {
+			utils.OptimisticLockConflict(c)
+			return
+		}
 		errMsg := err.Error()
 		if errMsg == "Không tìm thấy giao dịch gốc" || errMsg == "Không tìm thấy phiếu đăng ký" {
 			utils.NotFound(c, errMsg)
@@ -443,16 +440,15 @@ func (h *Handler) AdminResolveOverpayment(c *gin.Context) {
 		return
 	}
 	var req request.AdminResolveOverpaymentRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	res, err := h.svc.AdminResolveOverpayment(c.Request.Context(), id, utils.MustAccountID(c), req)
 	if err != nil {
+		if exception.IsOptimisticLockConflict(err) {
+			utils.OptimisticLockConflict(c)
+			return
+		}
 		errMsg := err.Error()
 		if errMsg == "Không tìm thấy giao dịch" || errMsg == "Không tìm thấy phiếu đăng ký" {
 			utils.NotFound(c, errMsg)
@@ -668,16 +664,15 @@ func (h *Handler) AdminConfirmRefund(c *gin.Context) {
 		return
 	}
 	var req request.AdminConfirmRefundRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, err.Error())
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 	res, err := h.svc.AdminConfirmRefund(c.Request.Context(), id, utils.MustAccountID(c), req)
 	if err != nil {
+		if exception.IsOptimisticLockConflict(err) {
+			utils.OptimisticLockConflict(c)
+			return
+		}
 		errMsg := err.Error()
 		if errMsg == "Không tìm thấy giao dịch" {
 			utils.NotFound(c, errMsg)
@@ -801,5 +796,3 @@ func (h *Handler) AdminImportSuspense(c *gin.Context) {
 	}
 	utils.OK(c, res)
 }
-
-

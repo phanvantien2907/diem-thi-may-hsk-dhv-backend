@@ -48,6 +48,7 @@ func TestDeactivateAccountByAdmin_ConfirmationSessionRevocationCascadeAndReactiv
 		ConfirmAccountID: 999, // wrong ID
 		ConfirmIdentity:  "001099000001",
 		Reason:           "Vi phạm quy chế thi",
+		Version:          1,
 	})
 	if !errors.Is(err, auth.ErrDeactivationConfirmationMismatch) {
 		t.Fatalf("expected ErrDeactivationConfirmationMismatch, got %v", err)
@@ -58,8 +59,8 @@ func TestDeactivateAccountByAdmin_ConfirmationSessionRevocationCascadeAndReactiv
 	mock.ExpectQuery(`SELECT a\.account_username, a\.account_email.+FROM accounts a.+FOR UPDATE OF a`).
 		WithArgs(int64(50)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"account_username", "account_email", "account_full_name", "candidate_id", "candidate_full_name", "doc_number",
-		}).AddRow("001099000001", "cand50@example.com", "TRẦN THỊ B", int64(500), "TRẦN THỊ B", "001099000001"))
+			"account_username", "account_email", "account_full_name", "candidate_id", "candidate_full_name", "doc_number", "version",
+		}).AddRow("001099000001", "cand50@example.com", "TRẦN THỊ B", int64(500), "TRẦN THỊ B", "001099000001", 1))
 
 	mock.ExpectQuery(`SELECT er\.exam_registration_id, er\.exam_registration_exam_seat_id, er\.exam_registration_status FROM exam_registrations er`).
 		WithArgs(int64(500)).
@@ -78,7 +79,7 @@ func TestDeactivateAccountByAdmin_ConfirmationSessionRevocationCascadeAndReactiv
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
 	mock.ExpectExec(`UPDATE accounts SET account_status = 'disabled', account_is_deleted = TRUE`).
-		WithArgs(int64(50)).
+		WithArgs(int64(50), 1).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE candidates SET candidate_is_deleted = TRUE`).
 		WithArgs(int64(500)).
@@ -95,6 +96,7 @@ func TestDeactivateAccountByAdmin_ConfirmationSessionRevocationCascadeAndReactiv
 		ConfirmAccountID: 50,
 		ConfirmIdentity:  "TRẦN THỊ B",
 		Reason:           "Tài khoản trùng lặp theo yêu cầu thí sinh",
+		Version:          1,
 	})
 	if err != nil {
 		t.Fatalf("SoftDeleteAccountByAdmin() unexpected error = %v", err)
@@ -116,7 +118,7 @@ func TestDeactivateAccountByAdmin_ConfirmationSessionRevocationCascadeAndReactiv
 	// 4. Reactivate account 50 and verify JWT revocation is cleared
 	mock.ExpectBegin()
 	mock.ExpectExec(`UPDATE accounts SET account_status = 'active', account_is_deleted = FALSE`).
-		WithArgs(int64(50)).
+		WithArgs(int64(50), 2).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE candidates SET candidate_is_deleted = FALSE`).
 		WithArgs(int64(50)).
@@ -124,7 +126,8 @@ func TestDeactivateAccountByAdmin_ConfirmationSessionRevocationCascadeAndReactiv
 	mock.ExpectCommit()
 
 	if err := svc.ReactivateAccountByAdmin(context.Background(), 1, 50, request.ReactivateAccountByAdminRequestDTO{
-		Reason: "Khôi phục tài khoản sau khi xác minh",
+		Reason:  "Khôi phục tài khoản sau khi xác minh",
+		Version: 2,
 	}); err != nil {
 		t.Fatalf("ReactivateAccountByAdmin() error = %v", err)
 	}
@@ -262,8 +265,8 @@ func TestDeactivateAccount_ForceLogout(t *testing.T) {
 	mock.ExpectQuery(`SELECT a\.account_username, a\.account_email.+FROM accounts a.+FOR UPDATE OF a`).
 		WithArgs(int64(50)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"account_username", "account_email", "account_full_name", "candidate_id", "candidate_full_name", "doc_number",
-		}).AddRow("001099000001", "cand50@example.com", "TRẦN THỊ B", int64(500), "TRẦN THỊ B", "001099000001"))
+			"account_username", "account_email", "account_full_name", "candidate_id", "candidate_full_name", "doc_number", "version",
+		}).AddRow("001099000001", "cand50@example.com", "TRẦN THỊ B", int64(500), "TRẦN THỊ B", "001099000001", 1))
 
 	mock.ExpectQuery(`SELECT er\.exam_registration_id, er\.exam_registration_exam_seat_id, er\.exam_registration_status FROM exam_registrations er`).
 		WithArgs(int64(500)).
@@ -272,7 +275,7 @@ func TestDeactivateAccount_ForceLogout(t *testing.T) {
 		}))
 
 	mock.ExpectExec(`UPDATE accounts SET account_status = 'disabled', account_is_deleted = TRUE`).
-		WithArgs(int64(50)).
+		WithArgs(int64(50), 1).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE candidates SET candidate_is_deleted = TRUE`).
 		WithArgs(int64(500)).
@@ -282,7 +285,7 @@ func TestDeactivateAccount_ForceLogout(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
-	body := `{"confirm_account_id":50,"confirm_identity":"001099000001","reason":"Vi phạm quy chế thi nghiêm trọng"}`
+	body := `{"confirm_account_id":50,"confirm_identity":"001099000001","reason":"Vi phạm quy chế thi nghiêm trọng","version":1}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/candidates/500/deactivate", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()

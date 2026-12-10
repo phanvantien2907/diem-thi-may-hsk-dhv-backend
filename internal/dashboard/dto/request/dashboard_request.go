@@ -13,12 +13,14 @@ type ExceptionListRequestDTO struct {
 
 // ManualApproveRequestDTO holds the body for manual-approve.
 type ManualApproveRequestDTO struct {
+	Version      int      `json:"version" validate:"required,min=1"`
 	Reason       string   `json:"reason" validate:"required,min=5,max=500"`
 	EvidenceURLs []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
 }
 
 // RefundMarkRequestDTO holds the body for refund-mark.
 type RefundMarkRequestDTO struct {
+	Version      int      `json:"version" validate:"required,min=1"`
 	Reason       string   `json:"reason" validate:"required,min=5,max=500"`
 	EvidenceURLs []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
 }

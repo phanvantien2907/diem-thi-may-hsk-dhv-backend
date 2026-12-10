@@ -42,17 +42,17 @@ func TestService_AdminListCandidatesFiltered(t *testing.T) {
 			"candidate_id", "candidate_account_id", "candidate_full_name", "candidate_full_name_cn",
 			"candidate_dob", "candidate_gender", "candidate_ethnicity", "candidate_religion",
 			"candidate_birthplace", "candidate_nationality", "candidate_mother_tongue",
-			"candidate_chinese_study_years", "account_phone", "account_email", "exam_type_name",
+			"candidate_chinese_study_years", "version", "account_version", "account_phone", "account_email", "exam_type_name",
 			"candidate_document_id", "candidate_id", "candidate_document_type", "candidate_document_number",
 			"candidate_document_issue_date", "candidate_document_issue_place",
 			"candidate_document_front_image_url", "candidate_document_back_image_url",
 			"candidate_document_portrait_image_url", "status", "candidate_document_rejection_reason",
-			"candidate_document_ward_id", "province_id", "candidate_document_address_detail",
+			"candidate_document_ward_id", "province_id", "candidate_document_address_detail", "doc_version",
 		}).AddRow(
 			int64(10), int64(20), "阮文A", "阮文A", dob, "male", nil, nil, nil,
-			"Việt Nam", nil, nil, "0901234567", "candidate@example.com", "HSK 3",
+			"Việt Nam", nil, nil, 1, 1, "0901234567", "candidate@example.com", "HSK 3",
 			int64(30), int64(10), "cccd", "001099000001", dob, "公安机关",
-			"front", nil, "portrait", "verified", nil, nil, nil, nil,
+			"front", nil, "portrait", "verified", nil, nil, nil, nil, 1,
 		))
 
 	items, meta, err := svc.AdminListCandidatesFiltered(context.Background(), req)

@@ -16,7 +16,9 @@ import (
 	examreq "github.com/hskvinh/backend/internal/exam/dto/request"
 	"github.com/hskvinh/backend/internal/exam/dto/response"
 	"github.com/hskvinh/backend/internal/exam/enum"
+	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/notification"
+	"github.com/hskvinh/backend/internal/utils"
 	"github.com/lib/pq"
 )
 
@@ -41,7 +43,7 @@ const sessionColumns = `es.exam_session_id, es.exam_session_exam_period_id, es.e
 	es.exam_session_name, es.exam_session_description,
 	es.exam_session_date, es.exam_session_shift, es.exam_session_capacity, es.exam_session_fee,
 	es.exam_session_registration_deadline, es.exam_session_status, es.exam_session_closed_reason,
-	es.exam_session_publish_at, es.exam_session_check_in_at`
+	es.exam_session_publish_at, es.exam_session_check_in_at, es.version`
 
 // sessionParentColumns carries the parent-period facts required to derive the
 // effective session status. The parent table must be aliased as `ep`.
@@ -67,7 +69,7 @@ const periodColumns = `ep.exam_period_id, ep.exam_period_name, ep.exam_period_co
 	ep.exam_period_start_date, ep.exam_period_end_date,
 	ep.exam_period_registration_start, ep.exam_period_registration_deadline,
 	ep.exam_period_status, ep.exam_period_original_date, ep.exam_period_reschedule_count,
-	ep.exam_period_created_at, ep.exam_period_updated_at`
+	ep.exam_period_created_at, ep.exam_period_updated_at, ep.version`
 
 const periodMetrics = `,
 	(SELECT COUNT(*) FROM exam_sessions x
@@ -108,7 +110,7 @@ func sessionScanDest(e *ExamSessionEntity, reason *sql.NullString) []any {
 		&e.ExamSessionName, &e.ExamSessionDescription,
 		&e.ExamSessionDate, &e.ExamSessionShift, &e.ExamSessionCapacity, &e.ExamSessionFee,
 		&e.ExamSessionRegistrationDeadline, &e.ExamSessionStatus, reason,
-		&e.ExamSessionPublishAt, &e.ExamSessionCheckInAt,
+		&e.ExamSessionPublishAt, &e.ExamSessionCheckInAt, &e.Version,
 	}
 }
 
@@ -171,8 +173,54 @@ func periodScanDest(e *ExamPeriodEntity) []any {
 		&e.ExamPeriodStartDate, &e.ExamPeriodEndDate,
 		&e.ExamPeriodRegistrationStart, &e.ExamPeriodRegistrationDeadline,
 		&e.ExamPeriodStatus, &e.ExamPeriodOriginalDate, &e.ExamPeriodRescheduleCount,
-		&e.ExamPeriodCreatedAt, &e.ExamPeriodUpdatedAt,
+		&e.ExamPeriodCreatedAt, &e.ExamPeriodUpdatedAt, &e.Version,
 	}
+}
+
+func assertSessionVersion(e ExamSessionEntity, expected int) error {
+	if expected < 1 {
+		return ValidationError{Msg: exception.MsgInvalidVersion}
+	}
+	if e.Version != expected {
+		return exception.ErrOptimisticLockConflict
+	}
+	return nil
+}
+
+func assertPeriodVersion(e ExamPeriodEntity, expected int) error {
+	if expected < 1 {
+		return ValidationError{Msg: exception.MsgInvalidVersion}
+	}
+	if e.Version != expected {
+		return exception.ErrOptimisticLockConflict
+	}
+	return nil
+}
+
+func disambiguateSessionUpdate(ctx context.Context, q utils.QueryRowExecutor, sessionID int64, err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return utils.DisambiguateZeroRows(
+			ctx,
+			q,
+			`SELECT EXISTS(SELECT 1 FROM exam_sessions WHERE exam_session_id = $1 AND exam_session_is_deleted = FALSE)`,
+			sessionID,
+			ErrExamSessionNotFound,
+		)
+	}
+	return err
+}
+
+func disambiguatePeriodUpdate(ctx context.Context, q utils.QueryRowExecutor, periodID int64, err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return utils.DisambiguateZeroRows(
+			ctx,
+			q,
+			`SELECT EXISTS(SELECT 1 FROM exam_periods WHERE exam_period_id = $1 AND exam_period_is_deleted = FALSE)`,
+			periodID,
+			ErrExamPeriodNotFound,
+		)
+	}
+	return err
 }
 
 // scanPeriodWithMetrics reads one period row plus session/registration counts and
@@ -480,7 +528,7 @@ func (s *Service) ListExamSeats(ctx context.Context, sessionID int64) ([]respons
 
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT es.exam_seat_id, es.exam_seat_exam_session_id, es.exam_seat_number,
-		       es.exam_seat_status, es.exam_seat_held_until
+		       es.exam_seat_status, es.exam_seat_held_until, es.version
 		FROM exam_seats es
 		JOIN exam_sessions sess ON sess.exam_session_id = es.exam_seat_exam_session_id
 		LEFT JOIN exam_periods ep ON ep.exam_period_id = sess.exam_session_exam_period_id
@@ -501,7 +549,7 @@ func (s *Service) ListExamSeats(ctx context.Context, sessionID int64) ([]respons
 		var e ExamSeatEntity
 		if err := rows.Scan(
 			&e.ExamSeatID, &e.ExamSeatExamSessionID, &e.ExamSeatNumber,
-			&e.ExamSeatStatus, &e.ExamSeatHeldUntil,
+			&e.ExamSeatStatus, &e.ExamSeatHeldUntil, &e.Version,
 		); err != nil {
 			return nil, fmt.Errorf("exam: scan seat: %w", err)
 		}
@@ -649,7 +697,10 @@ func (s *Service) ListAvailablePeriodActions(ctx context.Context, periodID int64
 
 // CancelExamSession cancels a session. Only effectively open or closed sessions may be
 // cancelled; drafts and scheduled sessions must be deleted instead.
-func (s *Service) CancelExamSession(ctx context.Context, sessionID, actorID int64) error {
+func (s *Service) CancelExamSession(ctx context.Context, sessionID, actorID int64, version int) error {
+	if version < 1 {
+		return ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("exam: begin tx: %w", err)
@@ -660,19 +711,28 @@ func (s *Service) CancelExamSession(ctx context.Context, sessionID, actorID int6
 	if err != nil {
 		return err
 	}
+	if err := assertSessionVersion(e, version); err != nil {
+		return err
+	}
 	if err := GuardSessionAction(ActionCancel, st, time.Now()); err != nil {
 		return err
 	}
 
 	affectedAccountIDs := s.querySessionCandidateAccountIDs(ctx, tx, sessionID)
 
-	if _, err := tx.ExecContext(ctx,
+	res, err := tx.ExecContext(ctx,
 		`UPDATE exam_sessions
 		 SET exam_session_status = 'cancelled', exam_session_closed_reason = NULL,
-		     exam_session_updated_at = NOW()
-		 WHERE exam_session_id = $1`, sessionID,
-	); err != nil {
+		     version = version + 1, exam_session_updated_at = NOW()
+		 WHERE exam_session_id = $1 AND version = $2`, sessionID, version,
+	)
+	if err != nil {
 		return fmt.Errorf("exam: cancel session: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return utils.DisambiguateZeroRows(ctx, tx,
+			`SELECT EXISTS(SELECT 1 FROM exam_sessions WHERE exam_session_id = $1 AND exam_session_is_deleted = FALSE)`,
+			sessionID, ErrExamSessionNotFound)
 	}
 
 	oldVal, _ := json.Marshal(map[string]any{"status": e.ExamSessionStatus.String()})
@@ -704,6 +764,9 @@ func (s *Service) CancelExamSession(ctx context.Context, sessionID, actorID int6
 // PublishExamSession publishes a session immediately or schedules the publication when
 // req.PublishAt is a future RFC3339 timestamp.
 func (s *Service) PublishExamSession(ctx context.Context, sessionID, actorID int64, req examreq.PublishSessionRequestDTO) (response.UpdateSessionStatusResponseDTO, error) {
+	if req.Version < 1 {
+		return response.UpdateSessionStatusResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	publishAt, err := parseOptionalRFC3339(req.PublishAt)
 	if err != nil {
 		return response.UpdateSessionStatusResponseDTO{}, ValidationError{Msg: "publish_at phải có định dạng RFC3339 hợp lệ"}
@@ -721,6 +784,9 @@ func (s *Service) PublishExamSession(ctx context.Context, sessionID, actorID int
 
 	e, st, err := s.lockSession(ctx, tx, sessionID)
 	if err != nil {
+		return response.UpdateSessionStatusResponseDTO{}, err
+	}
+	if err := assertSessionVersion(e, req.Version); err != nil {
 		return response.UpdateSessionStatusResponseDTO{}, err
 	}
 
@@ -751,10 +817,11 @@ func (s *Service) PublishExamSession(ctx context.Context, sessionID, actorID int
 		SET exam_session_status = $1,
 		    exam_session_closed_reason = NULL,
 		    exam_session_publish_at = $2,
+		    version = version + 1,
 		    exam_session_updated_at = NOW()
-		WHERE exam_session_id = $3
-		RETURNING `+sessionColumns, newStatus, publishAt, sessionID), &updated); err != nil {
-		return response.UpdateSessionStatusResponseDTO{}, fmt.Errorf("exam: publish session: %w", err)
+		WHERE exam_session_id = $3 AND version = $4
+		RETURNING `+sessionColumns, newStatus, publishAt, sessionID, req.Version), &updated); err != nil {
+		return response.UpdateSessionStatusResponseDTO{}, disambiguateSessionUpdate(ctx, tx, sessionID, err)
 	}
 
 	oldVal, _ := json.Marshal(map[string]any{"status": e.ExamSessionStatus.String()})
@@ -792,7 +859,10 @@ func (s *Service) PublishExamSession(ctx context.Context, sessionID, actorID int
 
 // UnpublishExamSession hides a session again (scheduled -> cancelled schedule,
 // open with no registrations -> draft).
-func (s *Service) UnpublishExamSession(ctx context.Context, sessionID, actorID int64) (response.UpdateSessionStatusResponseDTO, error) {
+func (s *Service) UnpublishExamSession(ctx context.Context, sessionID, actorID int64, version int) (response.UpdateSessionStatusResponseDTO, error) {
+	if version < 1 {
+		return response.UpdateSessionStatusResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -802,6 +872,9 @@ func (s *Service) UnpublishExamSession(ctx context.Context, sessionID, actorID i
 
 	e, st, err := s.lockSession(ctx, tx, sessionID)
 	if err != nil {
+		return response.UpdateSessionStatusResponseDTO{}, err
+	}
+	if err := assertSessionVersion(e, version); err != nil {
 		return response.UpdateSessionStatusResponseDTO{}, err
 	}
 	if err := GuardSessionAction(ActionUnpublish, st, now); err != nil {
@@ -814,10 +887,11 @@ func (s *Service) UnpublishExamSession(ctx context.Context, sessionID, actorID i
 		SET exam_session_status = 'draft',
 		    exam_session_closed_reason = NULL,
 		    exam_session_publish_at = NULL,
+		    version = version + 1,
 		    exam_session_updated_at = NOW()
-		WHERE exam_session_id = $1
-		RETURNING `+sessionColumns, sessionID), &updated); err != nil {
-		return response.UpdateSessionStatusResponseDTO{}, fmt.Errorf("exam: unpublish session: %w", err)
+		WHERE exam_session_id = $1 AND version = $2
+		RETURNING `+sessionColumns, sessionID, version), &updated); err != nil {
+		return response.UpdateSessionStatusResponseDTO{}, disambiguateSessionUpdate(ctx, tx, sessionID, err)
 	}
 
 	oldVal, _ := json.Marshal(map[string]any{"status": e.ExamSessionStatus.String()})
@@ -848,6 +922,9 @@ func (s *Service) UnpublishExamSession(ctx context.Context, sessionID, actorID i
 // CloseSessionRegistration closes a session's registration early. The closed reason
 // decides how the session can be reopened later.
 func (s *Service) CloseSessionRegistration(ctx context.Context, sessionID, actorID int64, req examreq.CloseRegistrationRequestDTO) (response.ExamSessionResponseDTO, error) {
+	if req.Version < 1 {
+		return response.ExamSessionResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -857,6 +934,9 @@ func (s *Service) CloseSessionRegistration(ctx context.Context, sessionID, actor
 
 	e, st, err := s.lockSession(ctx, tx, sessionID)
 	if err != nil {
+		return response.ExamSessionResponseDTO{}, err
+	}
+	if err := assertSessionVersion(e, req.Version); err != nil {
 		return response.ExamSessionResponseDTO{}, err
 	}
 	if err := GuardSessionAction(ActionCloseRegistration, st, now); err != nil {
@@ -877,10 +957,11 @@ func (s *Service) CloseSessionRegistration(ctx context.Context, sessionID, actor
 		SET exam_session_status = 'closed',
 		    exam_session_closed_reason = $1,
 		    exam_session_registration_deadline = LEAST(COALESCE(exam_session_registration_deadline, NOW()), NOW()),
+		    version = version + 1,
 		    exam_session_updated_at = NOW()
-		WHERE exam_session_id = $2
-		RETURNING `+sessionColumns, reason, sessionID), &updated); err != nil {
-		return response.ExamSessionResponseDTO{}, fmt.Errorf("exam: close session registration: %w", err)
+		WHERE exam_session_id = $2 AND version = $3
+		RETURNING `+sessionColumns, reason, sessionID, req.Version), &updated); err != nil {
+		return response.ExamSessionResponseDTO{}, disambiguateSessionUpdate(ctx, tx, sessionID, err)
 	}
 
 	newVal, _ := json.Marshal(map[string]any{
@@ -913,6 +994,9 @@ func (s *Service) CloseSessionRegistration(ctx context.Context, sessionID, actor
 // registration. A new deadline is mandatory when the session closed because its deadline
 // elapsed; a full session must first have its capacity increased.
 func (s *Service) ReopenSessionRegistration(ctx context.Context, sessionID, actorID int64, req examreq.ReopenSessionRegistrationRequestDTO) (response.ExamSessionResponseDTO, error) {
+	if req.Version < 1 {
+		return response.ExamSessionResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	newDeadline, err := parseOptionalRFC3339(req.RegistrationDeadline)
 	if err != nil {
@@ -927,6 +1011,9 @@ func (s *Service) ReopenSessionRegistration(ctx context.Context, sessionID, acto
 
 	e, st, err := s.lockSession(ctx, tx, sessionID)
 	if err != nil {
+		return response.ExamSessionResponseDTO{}, err
+	}
+	if err := assertSessionVersion(e, req.Version); err != nil {
 		return response.ExamSessionResponseDTO{}, err
 	}
 	if err := GuardSessionAction(ActionReopenRegistration, st, now); err != nil {
@@ -958,10 +1045,11 @@ func (s *Service) ReopenSessionRegistration(ctx context.Context, sessionID, acto
 		SET exam_session_status = 'open',
 		    exam_session_closed_reason = NULL,
 		    exam_session_registration_deadline = $1,
+		    version = version + 1,
 		    exam_session_updated_at = NOW()
-		WHERE exam_session_id = $2
-		RETURNING `+sessionColumns, deadline, sessionID), &updated); err != nil {
-		return response.ExamSessionResponseDTO{}, fmt.Errorf("exam: reopen session registration: %w", err)
+		WHERE exam_session_id = $2 AND version = $3
+		RETURNING `+sessionColumns, deadline, sessionID, req.Version), &updated); err != nil {
+		return response.ExamSessionResponseDTO{}, disambiguateSessionUpdate(ctx, tx, sessionID, err)
 	}
 
 	oldVal, _ := json.Marshal(map[string]any{
@@ -996,6 +1084,9 @@ func (s *Service) ReopenSessionRegistration(ctx context.Context, sessionID, acto
 // a full session reopens it automatically; lowering below the number of registrations is
 // rejected.
 func (s *Service) UpdateSessionCapacity(ctx context.Context, sessionID, actorID int64, req examreq.UpdateCapacityRequestDTO) (response.ExamSessionResponseDTO, error) {
+	if req.Version < 1 {
+		return response.ExamSessionResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	if req.Capacity <= 0 {
 		return response.ExamSessionResponseDTO{}, ValidationError{Msg: "Sức chứa ca thi phải lớn hơn 0"}
@@ -1009,6 +1100,9 @@ func (s *Service) UpdateSessionCapacity(ctx context.Context, sessionID, actorID 
 
 	e, st, err := s.lockSession(ctx, tx, sessionID)
 	if err != nil {
+		return response.ExamSessionResponseDTO{}, err
+	}
+	if err := assertSessionVersion(e, req.Version); err != nil {
 		return response.ExamSessionResponseDTO{}, err
 	}
 
@@ -1044,11 +1138,12 @@ func (s *Service) UpdateSessionCapacity(ctx context.Context, sessionID, actorID 
 		SET exam_session_capacity = $1,
 		    exam_session_status = $2,
 		    exam_session_closed_reason = $3,
+		    version = version + 1,
 		    exam_session_updated_at = NOW()
-		WHERE exam_session_id = $4
+		WHERE exam_session_id = $4 AND version = $5
 		RETURNING `+sessionColumns,
-		req.Capacity, newStatus, nullableReason(newReason), sessionID), &updated); err != nil {
-		return response.ExamSessionResponseDTO{}, fmt.Errorf("exam: update session capacity: %w", err)
+		req.Capacity, newStatus, nullableReason(newReason), sessionID, req.Version), &updated); err != nil {
+		return response.ExamSessionResponseDTO{}, disambiguateSessionUpdate(ctx, tx, sessionID, err)
 	}
 
 	oldVal, _ := json.Marshal(map[string]any{"capacity": current})
@@ -1465,6 +1560,23 @@ func (s *Service) listPeriodSessions(ctx context.Context, periodID int64) ([]res
 func (s *Service) AdminCreateExamPeriod(ctx context.Context, req examreq.CreateExamPeriodRequestDTO, actorID int64) (response.ExamPeriodResponseDTO, error) {
 	startDate, _ := parseDate(req.StartDate)
 	endDate, _ := parseDate(req.EndDate)
+
+	// Mã đợt thi & ngày thi mặc định suy ra từ ngày nằm trong tên đợt thi
+	// (vd "Đợt thi HSK ngày 09/01/2027" -> mã "09-01-2027", ngày 2027-01-09).
+	if derivedCode, derivedDate := DerivePeriodScheduleFromName(req.Name); derivedDate != nil {
+		if strings.TrimSpace(req.Code) == "" {
+			req.Code = derivedCode
+		}
+		if startDate == nil {
+			startDate = derivedDate
+		}
+		if endDate == nil {
+			endDate = derivedDate
+		}
+	}
+	if strings.TrimSpace(req.Code) == "" {
+		req.Code = DefaultPeriodCode(time.Now())
+	}
 	regStart, _ := parseOptionalRFC3339(req.RegistrationStart)
 	regDeadline, _ := parseOptionalRFC3339(req.RegistrationDeadline)
 
@@ -1544,7 +1656,12 @@ func (s *Service) AdminDuplicateExamPeriod(ctx context.Context, periodID, actorI
 	}
 	newCode := req.Code
 	if newCode == "" {
-		newCode = src.ExamPeriodCode + "-COPY"
+		// Ưu tiên ngày trong tên đợt mới ("... ngày 09/01/2027" -> "09-01-2027").
+		if derivedCode, _ := DerivePeriodScheduleFromName(newName); derivedCode != "" {
+			newCode = derivedCode
+		} else {
+			newCode = src.ExamPeriodCode + "-COPY"
+		}
 	}
 
 	var newPeriod ExamPeriodEntity
@@ -1633,6 +1750,9 @@ func (s *Service) AdminDuplicateExamPeriod(ctx context.Context, periodID, actorI
 // Draft and published periods accept every field; registration_open and
 // registration_closed accept only Description and Instructions.
 func (s *Service) AdminUpdateExamPeriod(ctx context.Context, periodID, actorID int64, req examreq.UpdateExamPeriodRequestDTO) (response.ExamPeriodResponseDTO, error) {
+	if req.Version < 1 {
+		return response.ExamPeriodResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1642,6 +1762,9 @@ func (s *Service) AdminUpdateExamPeriod(ctx context.Context, periodID, actorID i
 
 	e, st, err := s.lockPeriod(ctx, tx, periodID)
 	if err != nil {
+		return response.ExamPeriodResponseDTO{}, err
+	}
+	if err := assertPeriodVersion(e, req.Version); err != nil {
 		return response.ExamPeriodResponseDTO{}, err
 	}
 	if err := GuardPeriodAction(ActionEdit, st, now); err != nil {
@@ -1716,13 +1839,14 @@ func (s *Service) AdminUpdateExamPeriod(ctx context.Context, periodID, actorID i
 		    exam_period_end_date = $5,
 		    exam_period_registration_start = $6,
 		    exam_period_registration_deadline = $7,
+		    version = version + 1,
 		    exam_period_updated_at = NOW()
-		WHERE exam_period_id = $8
+		WHERE exam_period_id = $8 AND version = $9
 		RETURNING `+periodColumns,
-		name, desc, inst, startDate, endDate, regStart, regDeadline, periodID,
+		name, desc, inst, startDate, endDate, regStart, regDeadline, periodID, req.Version,
 	).Scan(periodScanDest(&updated)...)
 	if err != nil {
-		return response.ExamPeriodResponseDTO{}, fmt.Errorf("exam: update period: %w", err)
+		return response.ExamPeriodResponseDTO{}, disambiguatePeriodUpdate(ctx, tx, periodID, err)
 	}
 
 	// While the period is still a draft, propagate its dates to child sessions that have none.
@@ -1758,7 +1882,10 @@ func (s *Service) AdminUpdateExamPeriod(ctx context.Context, periodID, actorID i
 // AdminPublishExamPeriod publishes a draft period so its sessions become visible.
 // In one atomic transaction, it updates the period status to 'published' and cascades
 // this transition to all associated valid child sessions whose status is still 'draft'.
-func (s *Service) AdminPublishExamPeriod(ctx context.Context, periodID, actorID int64) (response.ExamPeriodResponseDTO, error) {
+func (s *Service) AdminPublishExamPeriod(ctx context.Context, periodID, actorID int64, version int) (response.ExamPeriodResponseDTO, error) {
+	if version < 1 {
+		return response.ExamPeriodResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1766,8 +1893,11 @@ func (s *Service) AdminPublishExamPeriod(ctx context.Context, periodID, actorID 
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	_, st, err := s.lockPeriod(ctx, tx, periodID)
+	e, st, err := s.lockPeriod(ctx, tx, periodID)
 	if err != nil {
+		return response.ExamPeriodResponseDTO{}, err
+	}
+	if err := assertPeriodVersion(e, version); err != nil {
 		return response.ExamPeriodResponseDTO{}, err
 	}
 	if err := GuardPeriodAction(ActionPublish, st, now); err != nil {
@@ -1777,10 +1907,10 @@ func (s *Service) AdminPublishExamPeriod(ctx context.Context, periodID, actorID 
 	var updated ExamPeriodEntity
 	if err := tx.QueryRowContext(ctx, `
 		UPDATE exam_periods ep
-		SET exam_period_status = 'published', exam_period_updated_at = NOW()
-		WHERE exam_period_id = $1
-		RETURNING `+periodColumns, periodID).Scan(periodScanDest(&updated)...); err != nil {
-		return response.ExamPeriodResponseDTO{}, fmt.Errorf("exam: publish period: %w", err)
+		SET exam_period_status = 'published', version = version + 1, exam_period_updated_at = NOW()
+		WHERE exam_period_id = $1 AND version = $2
+		RETURNING `+periodColumns, periodID, version).Scan(periodScanDest(&updated)...); err != nil {
+		return response.ExamPeriodResponseDTO{}, disambiguatePeriodUpdate(ctx, tx, periodID, err)
 	}
 
 	// ── Top-Down Cascade: Tự động công bố toàn bộ ca thi con hợp lệ đang ở trạng thái draft ──
@@ -1826,7 +1956,10 @@ func (s *Service) AdminPublishExamPeriod(ctx context.Context, periodID, actorID 
 
 // AdminUnpublishExamPeriod returns a published period to draft. Only periods without
 // registrations may be unpublished.
-func (s *Service) AdminUnpublishExamPeriod(ctx context.Context, periodID, actorID int64) (response.ExamPeriodResponseDTO, error) {
+func (s *Service) AdminUnpublishExamPeriod(ctx context.Context, periodID, actorID int64, version int) (response.ExamPeriodResponseDTO, error) {
+	if version < 1 {
+		return response.ExamPeriodResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1834,8 +1967,11 @@ func (s *Service) AdminUnpublishExamPeriod(ctx context.Context, periodID, actorI
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	_, st, err := s.lockPeriod(ctx, tx, periodID)
+	e, st, err := s.lockPeriod(ctx, tx, periodID)
 	if err != nil {
+		return response.ExamPeriodResponseDTO{}, err
+	}
+	if err := assertPeriodVersion(e, version); err != nil {
 		return response.ExamPeriodResponseDTO{}, err
 	}
 	if err := GuardPeriodAction(ActionUnpublish, st, now); err != nil {
@@ -1845,10 +1981,10 @@ func (s *Service) AdminUnpublishExamPeriod(ctx context.Context, periodID, actorI
 	var updated ExamPeriodEntity
 	if err := tx.QueryRowContext(ctx, `
 		UPDATE exam_periods ep
-		SET exam_period_status = 'draft', exam_period_updated_at = NOW()
-		WHERE exam_period_id = $1
-		RETURNING `+periodColumns, periodID).Scan(periodScanDest(&updated)...); err != nil {
-		return response.ExamPeriodResponseDTO{}, fmt.Errorf("exam: unpublish period: %w", err)
+		SET exam_period_status = 'draft', version = version + 1, exam_period_updated_at = NOW()
+		WHERE exam_period_id = $1 AND version = $2
+		RETURNING `+periodColumns, periodID, version).Scan(periodScanDest(&updated)...); err != nil {
+		return response.ExamPeriodResponseDTO{}, disambiguatePeriodUpdate(ctx, tx, periodID, err)
 	}
 	// Scheduled sessions cannot go live inside a draft period: cancel their schedules.
 	if _, err := tx.ExecContext(ctx, `
@@ -1922,7 +2058,10 @@ func (s *Service) AdminDeleteExamPeriod(ctx context.Context, periodID, actorID i
 }
 
 // AdminCompleteExamPeriod marks a period and its remaining sessions as completed.
-func (s *Service) AdminCompleteExamPeriod(ctx context.Context, periodID, actorID int64) (response.ExamPeriodResponseDTO, error) {
+func (s *Service) AdminCompleteExamPeriod(ctx context.Context, periodID, actorID int64, version int) (response.ExamPeriodResponseDTO, error) {
+	if version < 1 {
+		return response.ExamPeriodResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1930,8 +2069,11 @@ func (s *Service) AdminCompleteExamPeriod(ctx context.Context, periodID, actorID
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	_, st, err := s.lockPeriod(ctx, tx, periodID)
+	e, st, err := s.lockPeriod(ctx, tx, periodID)
 	if err != nil {
+		return response.ExamPeriodResponseDTO{}, err
+	}
+	if err := assertPeriodVersion(e, version); err != nil {
 		return response.ExamPeriodResponseDTO{}, err
 	}
 	if err := GuardPeriodAction(ActionComplete, st, now); err != nil {
@@ -1941,10 +2083,10 @@ func (s *Service) AdminCompleteExamPeriod(ctx context.Context, periodID, actorID
 	var updated ExamPeriodEntity
 	if err := tx.QueryRowContext(ctx, `
 		UPDATE exam_periods ep
-		SET exam_period_status = 'completed', exam_period_updated_at = NOW()
-		WHERE exam_period_id = $1
-		RETURNING `+periodColumns, periodID).Scan(periodScanDest(&updated)...); err != nil {
-		return response.ExamPeriodResponseDTO{}, fmt.Errorf("exam: complete period: %w", err)
+		SET exam_period_status = 'completed', version = version + 1, exam_period_updated_at = NOW()
+		WHERE exam_period_id = $1 AND version = $2
+		RETURNING `+periodColumns, periodID, version).Scan(periodScanDest(&updated)...); err != nil {
+		return response.ExamPeriodResponseDTO{}, disambiguatePeriodUpdate(ctx, tx, periodID, err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE exam_sessions
@@ -1973,6 +2115,9 @@ func (s *Service) AdminCompleteExamPeriod(ctx context.Context, periodID, actorID
 // AdminCancelExamPeriod cancels a period, cancels every child session, and resolves each
 // registration through a refund or a transfer to another session.
 func (s *Service) AdminCancelExamPeriod(ctx context.Context, periodID, actorID int64, req examreq.CancelPeriodRequestDTO) (response.ExamPeriodResponseDTO, error) {
+	if req.Version < 1 {
+		return response.ExamPeriodResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	resolution := strings.TrimSpace(req.Resolution)
 	if resolution != "refund" && resolution != "transfer" {
@@ -1988,8 +2133,11 @@ func (s *Service) AdminCancelExamPeriod(ctx context.Context, periodID, actorID i
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	_, st, err := s.lockPeriod(ctx, tx, periodID)
+	e, st, err := s.lockPeriod(ctx, tx, periodID)
 	if err != nil {
+		return response.ExamPeriodResponseDTO{}, err
+	}
+	if err := assertPeriodVersion(e, req.Version); err != nil {
 		return response.ExamPeriodResponseDTO{}, err
 	}
 	if err := GuardPeriodAction(ActionCancel, st, now); err != nil {
@@ -1999,10 +2147,10 @@ func (s *Service) AdminCancelExamPeriod(ctx context.Context, periodID, actorID i
 	var updated ExamPeriodEntity
 	if err := tx.QueryRowContext(ctx, `
 		UPDATE exam_periods ep
-		SET exam_period_status = 'cancelled', exam_period_updated_at = NOW()
-		WHERE exam_period_id = $1
-		RETURNING `+periodColumns, periodID).Scan(periodScanDest(&updated)...); err != nil {
-		return response.ExamPeriodResponseDTO{}, fmt.Errorf("exam: cancel period: %w", err)
+		SET exam_period_status = 'cancelled', version = version + 1, exam_period_updated_at = NOW()
+		WHERE exam_period_id = $1 AND version = $2
+		RETURNING `+periodColumns, periodID, req.Version).Scan(periodScanDest(&updated)...); err != nil {
+		return response.ExamPeriodResponseDTO{}, disambiguatePeriodUpdate(ctx, tx, periodID, err)
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE exam_sessions
@@ -2146,6 +2294,9 @@ func (s *Service) resolvePeriodRegistrations(ctx context.Context, tx *sql.Tx, pe
 // the original date is preserved, the reschedule counter increases, child sessions move,
 // and every affected candidate is notified.
 func (s *Service) AdminRescheduleExamPeriod(ctx context.Context, periodID, actorID int64, req examreq.RescheduleExamPeriodRequestDTO) (response.RescheduleExamPeriodResponseDTO, error) {
+	if req.Version < 1 {
+		return response.RescheduleExamPeriodResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	if strings.TrimSpace(req.Reason) == "" {
 		return response.RescheduleExamPeriodResponseDTO{}, ValidationError{Msg: "Lý do dời lịch là bắt buộc"}
@@ -2183,6 +2334,9 @@ func (s *Service) AdminRescheduleExamPeriod(ctx context.Context, periodID, actor
 	if err != nil {
 		return response.RescheduleExamPeriodResponseDTO{}, err
 	}
+	if err := assertPeriodVersion(src, req.Version); err != nil {
+		return response.RescheduleExamPeriodResponseDTO{}, err
+	}
 	if err := GuardPeriodAction(ActionReschedule, st, now); err != nil {
 		return response.RescheduleExamPeriodResponseDTO{}, err
 	}
@@ -2200,12 +2354,13 @@ func (s *Service) AdminRescheduleExamPeriod(ctx context.Context, periodID, actor
 		    exam_period_registration_deadline = COALESCE($3, exam_period_registration_deadline),
 		    exam_period_original_date = COALESCE(exam_period_original_date, exam_period_start_date),
 		    exam_period_reschedule_count = exam_period_reschedule_count + 1,
+		    version = version + 1,
 		    exam_period_updated_at = NOW()
-		WHERE exam_period_id = $4
+		WHERE exam_period_id = $4 AND version = $5
 		RETURNING `+periodColumns,
-		newStartDate, newEndDate, newDeadline, periodID,
+		newStartDate, newEndDate, newDeadline, periodID, req.Version,
 	).Scan(periodScanDest(&updated)...); err != nil {
-		return response.RescheduleExamPeriodResponseDTO{}, fmt.Errorf("exam: update rescheduled period: %w", err)
+		return response.RescheduleExamPeriodResponseDTO{}, disambiguatePeriodUpdate(ctx, tx, periodID, err)
 	}
 
 	res, err := tx.ExecContext(ctx, `
@@ -2295,6 +2450,9 @@ func (s *Service) AdminRescheduleExamPeriod(ctx context.Context, periodID, actor
 // AdminCloseRegistration closes a period's registration early and cascades the closure to
 // every child session inside a single transaction.
 func (s *Service) AdminCloseRegistration(ctx context.Context, periodID, actorID int64, req examreq.CloseRegistrationRequestDTO) (response.ExamPeriodResponseDTO, error) {
+	if req.Version < 1 {
+		return response.ExamPeriodResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2302,8 +2460,11 @@ func (s *Service) AdminCloseRegistration(ctx context.Context, periodID, actorID 
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	_, st, err := s.lockPeriod(ctx, tx, periodID)
+	e, st, err := s.lockPeriod(ctx, tx, periodID)
 	if err != nil {
+		return response.ExamPeriodResponseDTO{}, err
+	}
+	if err := assertPeriodVersion(e, req.Version); err != nil {
 		return response.ExamPeriodResponseDTO{}, err
 	}
 	if err := GuardPeriodAction(ActionCloseRegistration, st, now); err != nil {
@@ -2315,10 +2476,11 @@ func (s *Service) AdminCloseRegistration(ctx context.Context, periodID, actorID 
 		UPDATE exam_periods ep
 		SET exam_period_status = 'registration_closed',
 		    exam_period_registration_deadline = LEAST(COALESCE(exam_period_registration_deadline, NOW()), NOW()),
+		    version = version + 1,
 		    exam_period_updated_at = NOW()
-		WHERE exam_period_id = $1
-		RETURNING `+periodColumns, periodID).Scan(periodScanDest(&updated)...); err != nil {
-		return response.ExamPeriodResponseDTO{}, fmt.Errorf("exam: close period registration: %w", err)
+		WHERE exam_period_id = $1 AND version = $2
+		RETURNING `+periodColumns, periodID, req.Version).Scan(periodScanDest(&updated)...); err != nil {
+		return response.ExamPeriodResponseDTO{}, disambiguatePeriodUpdate(ctx, tx, periodID, err)
 	}
 
 	// Open children follow the period; sessions closed for their own reason keep that reason.
@@ -2370,6 +2532,9 @@ func (s *Service) AdminCloseRegistration(ctx context.Context, periodID, actorID 
 // AdminReopenPeriodRegistration reopens a closed period before the exam date. A new future
 // deadline is mandatory; only sessions closed because of the period follow it back open.
 func (s *Service) AdminReopenPeriodRegistration(ctx context.Context, periodID, actorID int64, req examreq.ReopenPeriodRegistrationRequestDTO) (response.ExamPeriodResponseDTO, error) {
+	if req.Version < 1 {
+		return response.ExamPeriodResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	newDeadline, err := parseOptionalRFC3339(req.RegistrationDeadline)
 	if err != nil || newDeadline == nil {
@@ -2385,8 +2550,11 @@ func (s *Service) AdminReopenPeriodRegistration(ctx context.Context, periodID, a
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	_, st, err := s.lockPeriod(ctx, tx, periodID)
+	e, st, err := s.lockPeriod(ctx, tx, periodID)
 	if err != nil {
+		return response.ExamPeriodResponseDTO{}, err
+	}
+	if err := assertPeriodVersion(e, req.Version); err != nil {
 		return response.ExamPeriodResponseDTO{}, err
 	}
 	if err := GuardPeriodAction(ActionReopenRegistration, st, now); err != nil {
@@ -2398,10 +2566,11 @@ func (s *Service) AdminReopenPeriodRegistration(ctx context.Context, periodID, a
 		UPDATE exam_periods ep
 		SET exam_period_status = 'registration_open',
 		    exam_period_registration_deadline = $1,
+		    version = version + 1,
 		    exam_period_updated_at = NOW()
-		WHERE exam_period_id = $2
-		RETURNING `+periodColumns, newDeadline, periodID).Scan(periodScanDest(&updated)...); err != nil {
-		return response.ExamPeriodResponseDTO{}, fmt.Errorf("exam: reopen period: %w", err)
+		WHERE exam_period_id = $2 AND version = $3
+		RETURNING `+periodColumns, newDeadline, periodID, req.Version).Scan(periodScanDest(&updated)...); err != nil {
+		return response.ExamPeriodResponseDTO{}, disambiguatePeriodUpdate(ctx, tx, periodID, err)
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -2438,6 +2607,9 @@ func (s *Service) AdminReopenPeriodRegistration(ctx context.Context, periodID, a
 // registration deadline) are locked once the session has registrations; only the name and
 // description stay editable, and the whole edit is refused for completed or cancelled sessions.
 func (s *Service) AdminUpdateExamSession(ctx context.Context, sessionID, actorID int64, req examreq.UpdateExamSessionRequestDTO) (response.ExamSessionResponseDTO, error) {
+	if req.Version < 1 {
+		return response.ExamSessionResponseDTO{}, ValidationError{Msg: exception.MsgInvalidVersion}
+	}
 	now := time.Now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2447,6 +2619,9 @@ func (s *Service) AdminUpdateExamSession(ctx context.Context, sessionID, actorID
 
 	e, st, err := s.lockSession(ctx, tx, sessionID)
 	if err != nil {
+		return response.ExamSessionResponseDTO{}, err
+	}
+	if err := assertSessionVersion(e, req.Version); err != nil {
 		return response.ExamSessionResponseDTO{}, err
 	}
 	if err := GuardSessionAction(ActionEdit, st, now); err != nil {
@@ -2547,14 +2722,15 @@ func (s *Service) AdminUpdateExamSession(ctx context.Context, sessionID, actorID
 		    exam_session_check_in_at = $8,
 		    exam_session_status = $9,
 		    exam_session_closed_reason = $10,
+		    version = version + 1,
 		    exam_session_updated_at = NOW()
-		WHERE exam_session_id = $11
+		WHERE exam_session_id = $11 AND version = $12
 		RETURNING `+sessionColumns,
 		name, description, sessionDate, shift, capacity, fee, deadline, checkInAt,
-		newStatus, nullableReason(newReason), sessionID,
+		newStatus, nullableReason(newReason), sessionID, req.Version,
 	), &updated)
 	if err != nil {
-		return response.ExamSessionResponseDTO{}, fmt.Errorf("exam: update session: %w", err)
+		return response.ExamSessionResponseDTO{}, disambiguateSessionUpdate(ctx, tx, sessionID, err)
 	}
 
 	newVal, _ := json.Marshal(map[string]any{

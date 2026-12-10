@@ -102,6 +102,7 @@ type SlotRegisteredCandidateItemDTO struct {
 	SeatNumber           string                    `json:"seat_number"`
 	SeatStatus           string                    `json:"seat_status"`
 	RegistrationStatus   string                    `json:"registration_status"`
+	Version              int                       `json:"version"` // optimistic-locking counter (API §1.8)
 	RegisteredAt         time.Time                 `json:"registered_at"`
 	IsAttended           bool                      `json:"is_attended"`
 	CandidateID          int64                     `json:"candidate_id"`

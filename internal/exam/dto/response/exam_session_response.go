@@ -27,6 +27,7 @@ type ExamSessionResponseDTO struct {
 	PublishAt            *time.Time `json:"publish_at,omitempty"`
 	CheckInAt            *time.Time `json:"check_in_at,omitempty"`
 	AvailableActions     []string   `json:"available_actions"`
+	Version              int        `json:"version"`
 }
 
 // UpdateSessionStatusResponseDTO is returned after publishing, scheduling,

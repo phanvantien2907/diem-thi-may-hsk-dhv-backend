@@ -12,6 +12,7 @@ type UpdateExamSessionRequestDTO struct {
 	Fee                  *int64  `json:"fee"                      validate:"omitempty,min=0"`
 	RegistrationDeadline *string `json:"registration_deadline"    validate:"omitempty"` // RFC3339
 	CheckInAt            *string `json:"check_in_at"              validate:"omitempty"` // RFC3339
+	Version              int     `json:"version"                  binding:"required,min=1" validate:"required,min=1"`
 }
 
 // HasScheduleChange reports whether the request touches fields that are locked once

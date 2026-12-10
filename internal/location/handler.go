@@ -1,7 +1,10 @@
 package location
 
 import (
+	"errors"
+
 	"github.com/gin-gonic/gin"
+	"github.com/hskvinh/backend/internal/exception"
 	locreq "github.com/hskvinh/backend/internal/location/dto/request"
 	"github.com/hskvinh/backend/internal/utils"
 )
@@ -110,18 +113,20 @@ func (h *Handler) MergeWard(c *gin.Context) {
 	}
 
 	var req locreq.MergeWardRequestDTO
-	if err := c.ShouldBindJSON(&req); err != nil {
-		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
-		return
-	}
-	if err := utils.Validate.Struct(req); err != nil {
-		utils.BadRequest(c, "Dữ liệu gộp xã/phường không hợp lệ")
+	if !utils.BindAndValidateVersion(c, &req, func() int { return req.Version }) {
 		return
 	}
 
 	actorID := utils.MustAccountID(c)
 	if err := h.svc.MergeWard(c.Request.Context(), actorID, sourceID, req); err != nil {
-		utils.BadRequest(c, err.Error())
+		switch {
+		case exception.IsOptimisticLockConflict(err):
+			utils.OptimisticLockConflict(c)
+		case errors.Is(err, ErrWardNotFound):
+			utils.NotFound(c, err.Error())
+		default:
+			utils.BadRequest(c, err.Error())
+		}
 		return
 	}
 	utils.OK(c, gin.H{"message": "xã/phường đã được gộp thành công"})

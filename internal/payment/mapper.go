@@ -23,21 +23,22 @@ func ToAdminPaymentResponseDTO(e PaymentEntity) response.AdminPaymentResponseDTO
 		evidence = []string{}
 	}
 	return response.AdminPaymentResponseDTO{
-		ID:              e.PaymentID,
-		RegistrationID:  e.PaymentExamRegistrationID,
-		CandidateName:   e.CandidateName,
-		CandidateEmail:  e.CandidateEmail,
-		ExamTypeName:    e.ExamTypeName,
-		Amount:          e.PaymentAmount,
-		AmountReceived:  e.PaymentAmountReceived,
-		Method:          string(e.PaymentMethod),
-		Gateway:         e.PaymentGateway,
-		TransactionRef:  e.PaymentTransactionRef,
-		GatewayTransID:  e.PaymentGatewayTransID,
-		Content:         e.PaymentContent,
-		Status:          string(e.PaymentStatus),
-		EvidenceURLs:    evidence,
-		AdminNote:       e.PaymentAdminNote,
+		ID:                 e.PaymentID,
+		Version:            e.Version,
+		RegistrationID:     e.PaymentExamRegistrationID,
+		CandidateName:      e.CandidateName,
+		CandidateEmail:     e.CandidateEmail,
+		ExamTypeName:       e.ExamTypeName,
+		Amount:             e.PaymentAmount,
+		AmountReceived:     e.PaymentAmountReceived,
+		Method:             string(e.PaymentMethod),
+		Gateway:            e.PaymentGateway,
+		TransactionRef:     e.PaymentTransactionRef,
+		GatewayTransID:     e.PaymentGatewayTransID,
+		Content:            e.PaymentContent,
+		Status:             string(e.PaymentStatus),
+		EvidenceURLs:       evidence,
+		AdminNote:          e.PaymentAdminNote,
 		RefundAmount:       e.PaymentRefundAmount,
 		RefundReason:       e.PaymentRefundReason,
 		RefundEvidenceURLs: e.PaymentRefundEvidenceURLs,
@@ -76,4 +77,3 @@ func ToSuspenseTransactionResponseDTO(e SuspenseTransactionEntity) response.Susp
 		UpdatedAt:             e.SuspenseUpdatedAt,
 	}
 }
-

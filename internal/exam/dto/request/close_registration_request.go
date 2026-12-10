@@ -6,4 +6,5 @@ package request
 type CloseRegistrationRequestDTO struct {
 	Reason       string `json:"reason" validate:"omitempty,max=500"`
 	ClosedReason string `json:"closed_reason" validate:"omitempty,oneof=manual full deadline period_closed"`
+	Version      int    `json:"version" binding:"required,min=1" validate:"required,min=1"`
 }

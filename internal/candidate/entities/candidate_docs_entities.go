@@ -22,6 +22,7 @@ type CandidateDocumentEntity struct {
 	CandidateDocumentWardID             *int64
 	CandidateDocumentProvinceID         *int64
 	CandidateDocumentAddressDetail      *string
+	Version                             int
 }
 
 // UploadDocumentInput carries validated data from UploadDocumentRequestDTO.

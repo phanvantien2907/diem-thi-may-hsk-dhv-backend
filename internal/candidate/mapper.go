@@ -39,6 +39,7 @@ func ToCandidateResponseDTO(e entities.CandidateEntity) response.CandidateRespon
 		Nationality:       e.CandidateNationality,
 		MotherTongue:      e.CandidateMotherTongue,
 		ChineseStudyYears: e.CandidateChineseStudyYears,
+		Version:           e.Version,
 	}
 }
 
@@ -57,6 +58,7 @@ func ToAdminCandidateResponseDTO(e entities.CandidateEntity) response.AdminCandi
 		Nationality:       e.CandidateNationality,
 		MotherTongue:      e.CandidateMotherTongue,
 		ChineseStudyYears: e.CandidateChineseStudyYears,
+		Version:           e.Version,
 	}
 }
 
@@ -78,6 +80,7 @@ func ToAdminDocumentResponseDTO(e entities.CandidateDocumentEntity) response.Adm
 		RejectionReason:    e.CandidateDocumentRejectionReason,
 		WardID:             e.CandidateDocumentWardID, ProvinceID: e.CandidateDocumentProvinceID,
 		AddressDetail: e.CandidateDocumentAddressDetail,
+		Version:       e.Version,
 	}
 }
 
@@ -110,6 +113,7 @@ func ToDocumentResponseDTO(e entities.CandidateDocumentEntity) response.Document
 		WardID:             e.CandidateDocumentWardID,
 		ProvinceID:         e.CandidateDocumentProvinceID,
 		AddressDetail:      e.CandidateDocumentAddressDetail,
+		Version:            e.Version,
 	}
 }
 
