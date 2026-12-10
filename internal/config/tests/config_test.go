@@ -50,3 +50,34 @@ func TestLoad_WSDisconnectGraceMS(t *testing.T) {
 		}
 	}
 }
+
+func TestLoad_DBConnectionPoolDefaults(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://postgres:postgres@localhost:5432/hsk_vinh?sslmode=disable")
+	t.Setenv("JWT_SECRET", "synthetic-test-jwt-secret-32-chars!!")
+	t.Setenv("CLOUDINARY_URL", "cloudinary://key:secret@cloud")
+
+	// Security hardening plan §4: pool default raised to 50 open / 15 idle.
+	t.Setenv("DB_MAX_OPEN_CONNS", "")
+	t.Setenv("DB_MAX_IDLE_CONNS", "")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("config.Load default failed: %v", err)
+	}
+	if cfg.DBMaxOpenConns != 50 {
+		t.Fatalf("expected DB_MAX_OPEN_CONNS default 50, got %d", cfg.DBMaxOpenConns)
+	}
+	if cfg.DBMaxIdleConns != 15 {
+		t.Fatalf("expected DB_MAX_IDLE_CONNS default 15, got %d", cfg.DBMaxIdleConns)
+	}
+
+	// Explicit overrides still win.
+	t.Setenv("DB_MAX_OPEN_CONNS", "80")
+	t.Setenv("DB_MAX_IDLE_CONNS", "20")
+	cfg, err = config.Load()
+	if err != nil {
+		t.Fatalf("config.Load override failed: %v", err)
+	}
+	if cfg.DBMaxOpenConns != 80 || cfg.DBMaxIdleConns != 20 {
+		t.Fatalf("expected 80/20, got %d/%d", cfg.DBMaxOpenConns, cfg.DBMaxIdleConns)
+	}
+}

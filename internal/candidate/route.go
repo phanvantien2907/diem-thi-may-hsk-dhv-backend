@@ -11,6 +11,10 @@ func RegisterRoutes(r *gin.RouterGroup, h *Handler, jwtSecret string) {
 	auth := middleware.JWTAuth(jwtSecret)
 	admin := middleware.RequireRole("admin")
 
+	// Per-account + per-IP limiter for the two endpoints that call Google Vision
+	// (1 RPS, burst 3) so a single candidate cannot burn quota (security hardening plan §4).
+	docUploadLimiter := middleware.NewRateLimiter(1, 3)
+
 	// ── Thí sinh (JWT required) ────────────────────────────────────────────
 	me := r.Group("/me/candidate-profile")
 	me.Use(auth)
@@ -18,10 +22,10 @@ func RegisterRoutes(r *gin.RouterGroup, h *Handler, jwtSecret string) {
 		me.POST("", h.CreateProfile)
 		me.GET("", h.GetMyProfile)
 		me.PATCH("", h.PatchMyProfile)
-		me.POST("/documents", h.UploadDocument)
+		me.POST("/documents", docUploadLimiter.RateLimitByAccountAndIP(), h.UploadDocument)
 		me.GET("/documents", h.GetMyDocuments)
 		me.GET("/upload-signature", h.GetUploadSignature)
-		me.POST("/validate-portrait", h.ValidatePortrait)
+		me.POST("/validate-portrait", docUploadLimiter.RateLimitByAccountAndIP(), h.ValidatePortrait)
 		me.POST("/clear-cache", h.ClearMyCache)
 	}
 

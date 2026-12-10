@@ -776,6 +776,18 @@ exceptions (`EXAM_SESSION_NOT_FOUND`, `EXAM_SESSION_CANCELLED`,
 
 `AutoReleaseHeldSeats` reclaims seats with `exam_seat_held_until < NOW()` in a single atomic `UPDATE`. Seats are held for 15 minutes.
 
+### Notification outbox relay & webhook retry worker
+
+- `notification.Service.StartOutboxRelay` (2s tick + wake signal) drains
+  `notification_outbox` with `FOR UPDATE SKIP LOCKED`, persists each event and pushes it to
+  the WebSocket hub, retrying with backoff `30s → 1m → 2m → 5m → 10m` (max 5) before parking
+  the row as `dead_letter`. Domain services must enqueue events **inside their transaction**
+  via `notification.PublishNotify(ctx, s.notifPub, tx, evt)` (or `PublishTx`), never after
+  COMMIT, so a crash cannot lose a notification.
+- `worker.WebhookRetryCron` (30s) replays verified PayOS webhooks parked in
+  `payment_webhook_retries` after a transient DB failure, with the same backoff/dead-letter
+  policy. Signature/amount-mismatch errors are never retried.
+
 ### In-memory rate limiter
 
 `RateLimiter` is a `sync.Mutex`-protected token bucket keyed by client IP (`RateLimit()`) or by both client IP and authenticated account ID (`RateLimitByAccountAndIP()`). It is process-local (not distributed). A background cleanup goroutine removes stale entries every 5 minutes — started in `NewRateLimiter` and cleanly terminated via `limiter.Stop()`.
@@ -1085,6 +1097,9 @@ Migrations are managed by `golang-migrate/migrate`. They are automatically appli
 
 - `000001_schema.up.sql` — full schema, all tables, indexes, triggers.
 - `000002_seed_data.up.sql` — roles, exam types, provinces, wards, reference data.
+- `000024_progressive_login_lockout` — 3-tier login lockout columns (`account_lock_strike_count`, `account_requires_admin_unlock`).
+- `000025_notification_outbox` — transactional outbox for notification events.
+- `000026_payment_webhook_retry_queue` — PayOS webhook retry/recovery queue.
 
 To add a schema change:
 1. Run `make mig-create name=<description>` to generate empty `.up.sql` and `.down.sql` files.

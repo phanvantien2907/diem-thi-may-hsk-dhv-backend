@@ -5045,7 +5045,7 @@ const docTemplate = `{
                 "parameters": [
                     {
                         "type": "file",
-                        "description": "Ảnh CCCD/CMND (.jpg, .jpeg, .png, .gif)",
+                        "description": "Ảnh CCCD/CMND (.jpg, .jpeg, .png)",
                         "name": "image",
                         "in": "formData",
                         "required": true

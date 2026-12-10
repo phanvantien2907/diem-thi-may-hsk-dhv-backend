@@ -107,12 +107,12 @@ func Load() (*Config, error) {
 
 	cfg.RedisDB, _ = strconv.Atoi(getEnv("REDIS_DB", "0"))
 
-	cfg.DBMaxOpenConns, err = strconv.Atoi(getEnv("DB_MAX_OPEN_CONNS", "25"))
+	cfg.DBMaxOpenConns, err = strconv.Atoi(getEnv("DB_MAX_OPEN_CONNS", "50"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid DB_MAX_OPEN_CONNS: %w", err)
 	}
 
-	cfg.DBMaxIdleConns, err = strconv.Atoi(getEnv("DB_MAX_IDLE_CONNS", "5"))
+	cfg.DBMaxIdleConns, err = strconv.Atoi(getEnv("DB_MAX_IDLE_CONNS", "15"))
 	if err != nil {
 		return nil, fmt.Errorf("invalid DB_MAX_IDLE_CONNS: %w", err)
 	}

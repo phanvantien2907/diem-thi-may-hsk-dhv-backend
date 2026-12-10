@@ -6,6 +6,9 @@ services:
     image: postgres:16-alpine
     container_name: hsk_vinh_postgres
     restart: unless-stopped
+    # App pool is DB_MAX_OPEN_CONNS=50 per API instance; 200 leaves headroom for
+    # migrations, Adminer and a second API replica (Postgres default is only 100).
+    command: ["postgres", "-c", "max_connections=200"]
     environment:
       POSTGRES_USER:     ${DB_USER:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}

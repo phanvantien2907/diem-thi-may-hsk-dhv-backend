@@ -4666,7 +4666,7 @@ paths:
         về 202 Accepted ngay lập tức. Kết quả trích xuất dạng chữ (không có sinh trắc
         học/khuôn mặt) được đẩy qua WebSocket.
       parameters:
-      - description: Ảnh CCCD/CMND (.jpg, .jpeg, .png, .gif)
+      - description: Ảnh CCCD/CMND (.jpg, .jpeg, .png)
         in: formData
         name: image
         required: true

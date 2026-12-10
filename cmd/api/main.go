@@ -257,6 +257,9 @@ func main() {
 
 	// ── Background Workers ───────────────────────────────────────────────
 	go notifSvc.StartEventListener(ctx)
+	// Transactional outbox relay: replays notification events committed by domain services,
+	// with retry/backoff and crash recovery (security hardening plan §2).
+	go notifSvc.StartOutboxRelay(ctx)
 	cccdSvc.StartWorkers(ctx)
 	cccdWorkerPool.Start(ctx)
 
@@ -270,6 +273,10 @@ func main() {
 
 	payosSyncCron := worker.NewPayOSSyncCron(dashSvc, hub, 10*time.Minute)
 	go payosSyncCron.Start(ctx)
+
+	// Replay verified PayOS webhooks whose DB side-effect failed transiently.
+	webhookRetryCron := worker.NewWebhookRetryCron(paySvc, 30*time.Second)
+	go webhookRetryCron.Start(ctx)
 
 	examPublicationCron := worker.NewExamPublicationCron(examSvc, 30*time.Second)
 	go examPublicationCron.Start(ctx)

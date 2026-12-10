@@ -104,6 +104,16 @@ func (h *Handler) Login(c *gin.Context) {
 			})
 			return
 		}
+		if errors.Is(err, ErrAccountAdminLocked) {
+			c.JSON(http.StatusForbidden, gin.H{
+				"success": false,
+				"code":    "ACCOUNT_LOCKED_CONTACT_ADMIN",
+				"message": ErrAccountAdminLocked.Error(),
+				"msg":     ErrAccountAdminLocked.Error(),
+				"data":    nil,
+			})
+			return
+		}
 		utils.Unauthorized(c, err.Error())
 		return
 	}

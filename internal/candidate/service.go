@@ -1436,18 +1436,19 @@ func (s *Service) AdminApproveDocument(ctx context.Context, adminID, candidateID
 		})
 	}
 
+	// Transactional outbox: the notification event is committed atomically with the approval,
+	// so a crash right after COMMIT can never lose the notification.
+	if s.notifPub != nil {
+		if accountID := s.lookupCandidateAccountID(ctx, candidateID); accountID > 0 {
+			notification.PublishNotify(ctx, s.notifPub, tx, notification.NewProfileApprovedEvent(accountID))
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	_ = s.AdminReleaseCandidateLock(ctx, candidateID, adminID)
 	s.invalidateCandidateDocs(ctx, candidateID)
-
-	// Decoupled Domain Event: notify candidate that their profile was approved
-	if s.notifPub != nil {
-		if accountID := s.lookupCandidateAccountID(ctx, candidateID); accountID > 0 {
-			s.notifPub.Publish(notification.NewProfileApprovedEvent(accountID))
-		}
-	}
 	return nil
 }
 
@@ -1497,18 +1498,17 @@ func (s *Service) AdminRejectDocument(ctx context.Context, adminID, candidateID 
 		})
 	}
 
+	if s.notifPub != nil {
+		if accountID := s.lookupCandidateAccountID(ctx, candidateID); accountID > 0 {
+			notification.PublishNotify(ctx, s.notifPub, tx, notification.NewProfileRejectedEvent(accountID, req.Reason))
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	_ = s.AdminReleaseCandidateLock(ctx, candidateID, adminID)
 	s.invalidateCandidateDocs(ctx, candidateID)
-
-	// Decoupled Domain Event: notify candidate via internal Go channel without coupling to WebSocket Hub
-	if s.notifPub != nil {
-		if accountID := s.lookupCandidateAccountID(ctx, candidateID); accountID > 0 {
-			s.notifPub.Publish(notification.NewProfileRejectedEvent(accountID, req.Reason))
-		}
-	}
 	return nil
 }
 
@@ -1675,18 +1675,18 @@ func (s *Service) AdminRevokeApproval(ctx context.Context, adminID, candidateID 
 		})
 	}
 
+	// Transactional outbox: enqueue the revocation notice inside the same tx.
+	if s.notifPub != nil {
+		if accountID := s.lookupCandidateAccountID(ctx, candidateID); accountID > 0 {
+			notification.PublishNotify(ctx, s.notifPub, tx, notification.NewProfileRejectedEvent(accountID, req.Reason))
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	_ = s.AdminReleaseCandidateLock(ctx, candidateID, adminID)
 	s.invalidateCandidateDocs(ctx, candidateID)
-
-	// Decoupled Domain Event: notify candidate that their profile approval was revoked
-	if s.notifPub != nil {
-		if accountID := s.lookupCandidateAccountID(ctx, candidateID); accountID > 0 {
-			s.notifPub.Publish(notification.NewProfileRejectedEvent(accountID, req.Reason))
-		}
-	}
 	return nil
 }
 
@@ -1742,18 +1742,18 @@ func (s *Service) AdminReopenReview(ctx context.Context, adminID, candidateID in
 		})
 	}
 
+	// Transactional outbox: enqueue the reopened notice inside the same tx.
+	if s.notifPub != nil {
+		if accountID := s.lookupCandidateAccountID(ctx, candidateID); accountID > 0 {
+			notification.PublishNotify(ctx, s.notifPub, tx, notification.NewProfileReopenedEvent(accountID, req.Reason))
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	_ = s.AdminReleaseCandidateLock(ctx, candidateID, adminID)
 	s.invalidateCandidateDocs(ctx, candidateID)
-
-	// Decoupled Domain Event: notify candidate that their profile review was reopened (status = pending)
-	if s.notifPub != nil {
-		if accountID := s.lookupCandidateAccountID(ctx, candidateID); accountID > 0 {
-			s.notifPub.Publish(notification.NewProfileReopenedEvent(accountID, req.Reason))
-		}
-	}
 	return nil
 }
 

@@ -183,7 +183,8 @@ func TestHandlerLogin(t *testing.T) {
 					WillReturnRows(sqlmock.NewRows([]string{
 						"account_id", "account_password_hash", "account_status",
 						"account_failed_login_count", "account_locked_until", "account_must_change_password",
-					}).AddRow(1, "$2a$10$invalidhash", "active", 0, nil, false))
+						"account_lock_strike_count", "account_requires_admin_unlock",
+					}).AddRow(1, "$2a$10$invalidhash", "active", 0, nil, false, 0, false))
 
 				mock.ExpectExec(`UPDATE accounts SET account_failed_login_count = \$1 WHERE account_id = \$2`).
 					WithArgs(1, 1).
@@ -200,7 +201,8 @@ func TestHandlerLogin(t *testing.T) {
 					WillReturnRows(sqlmock.NewRows([]string{
 						"account_id", "account_password_hash", "account_status",
 						"account_failed_login_count", "account_locked_until", "account_must_change_password",
-					}).AddRow(2, "$2a$10$invalidhash", "active", 0, nil, false))
+						"account_lock_strike_count", "account_requires_admin_unlock",
+					}).AddRow(2, "$2a$10$invalidhash", "active", 0, nil, false, 0, false))
 
 				mock.ExpectExec(`UPDATE accounts SET account_failed_login_count = \$1 WHERE account_id = \$2`).
 					WithArgs(1, 2).

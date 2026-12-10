@@ -611,11 +611,12 @@ func TestAdminReopenReview_EmitsProfileReopenedEvent(t *testing.T) {
 	mock.ExpectExec(`UPDATE candidate_documents SET candidate_document_verification_status = 'pending'`).
 		WithArgs(int64(10)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
-
+	// The notification event is enqueued inside the same transaction (transactional outbox),
+	// so the account lookup happens before COMMIT.
 	mock.ExpectQuery(`SELECT candidate_account_id FROM candidates WHERE candidate_id = \$1`).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"candidate_account_id"}).AddRow(int64(50)))
+	mock.ExpectCommit()
 
 	err = svc.AdminReopenReview(context.Background(), 99, 10, request.AdminReopenReviewRequestDTO{
 		Reason: "Thí sinh đã liên hệ bổ sung giấy tờ hợp lệ",
@@ -631,5 +632,3 @@ func TestAdminReopenReview_EmitsProfileReopenedEvent(t *testing.T) {
 		t.Fatalf("unexpected domain event: %+v", notifPub.events[0])
 	}
 }
-
-

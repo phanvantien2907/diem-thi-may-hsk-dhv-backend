@@ -172,11 +172,17 @@ func (h *Handler) UploadDocument(c *gin.Context) {
 		utils.BadRequest(c, err.Error())
 		return
 	}
-	doc, err := h.svc.UploadDocument(c.Request.Context(), utils.MustAccountID(c), req)
+	accountID := utils.MustAccountID(c)
+	if !h.enforcePortraitCooldown(c, accountID) {
+		return
+	}
+
+	doc, err := h.svc.UploadDocument(c.Request.Context(), accountID, req)
 	if err != nil {
 		var rejected *PortraitRejectedError
 		switch {
 		case errors.As(err, &rejected):
+			h.recordPortraitRejection(c.Request.Context(), accountID)
 			utils.BadRequest(c, rejected.Error())
 		case errors.Is(err, ErrInvalidIssueDate):
 			utils.BadRequest(c, err.Error())
@@ -190,6 +196,7 @@ func (h *Handler) UploadDocument(c *gin.Context) {
 		}
 		return
 	}
+	h.clearPortraitRejections(c.Request.Context(), accountID)
 	utils.Created(c, doc)
 }
 
@@ -214,11 +221,21 @@ func (h *Handler) ValidatePortrait(c *gin.Context) {
 		utils.BadRequest(c, err.Error())
 		return
 	}
+	accountID := utils.MustAccountID(c)
+	if !h.enforcePortraitCooldown(c, accountID) {
+		return
+	}
+
 	res, err := h.svc.ValidatePortrait(c.Request.Context(), req)
 	if err != nil {
 		log.Printf("[candidate] validate portrait: %v", err)
 		utils.InternalServerError(c, "Không thể kiểm tra ảnh chân dung")
 		return
+	}
+	if res.Valid {
+		h.clearPortraitRejections(c.Request.Context(), accountID)
+	} else {
+		h.recordPortraitRejection(c.Request.Context(), accountID)
 	}
 	utils.OK(c, res)
 }

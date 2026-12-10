@@ -19,6 +19,8 @@ type AccountEntity struct {
 	AccountLastLoginAt        *time.Time
 	AccountFailedLoginCount   int16
 	AccountLockedUntil        *time.Time
+	AccountLockStrikeCount    int
+	AccountRequiresAdminUnlock bool
 	AccountMustChangePassword bool
 	AccountTOTPSecret         *string
 	AccountIsDeleted          bool

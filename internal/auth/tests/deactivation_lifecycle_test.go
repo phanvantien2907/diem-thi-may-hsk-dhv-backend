@@ -185,8 +185,9 @@ func TestLogin_DeactivatedAccount(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{
 			"account_id", "account_password_hash", "account_status",
 			"account_failed_login_count", "account_locked_until", "account_must_change_password",
+			"account_lock_strike_count", "account_requires_admin_unlock",
 		}).AddRow(
-			int64(50), "$2a$10$dummyhash", "deactivated", 0, nil, false,
+			int64(50), "$2a$10$dummyhash", "deactivated", 0, nil, false, 0, false,
 		))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"identifier":"001099000001","password":"Password123!"}`))

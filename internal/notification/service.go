@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/hskvinh/backend/internal/notification/dto/response"
 	"github.com/hskvinh/backend/internal/notification/enum"
@@ -48,16 +49,18 @@ func scanNotification(sc interface{ Scan(dest ...any) error }, e *NotificationEn
 
 // Service handles system notifications, the internal Go Channel event bus, and real-time WebSocket pushing.
 type Service struct {
-	db      *sql.DB
-	hub     *ws.Hub
-	eventCh chan DomainEvent
+	db       *sql.DB
+	hub      *ws.Hub
+	eventCh  chan DomainEvent
+	notifyCh chan struct{}
 }
 
 // NewService creates a notification Service with an internal buffered Go Channel event bus.
 func NewService(db *sql.DB) *Service {
 	return &Service{
-		db:      db,
-		eventCh: make(chan DomainEvent, 512),
+		db:       db,
+		eventCh:  make(chan DomainEvent, 512),
+		notifyCh: make(chan struct{}, 1),
 	}
 }
 
@@ -66,9 +69,28 @@ func (s *Service) SetHub(hub *ws.Hub) {
 	s.hub = hub
 }
 
-// Publish dispatches a DomainEvent onto the internal channel without blocking the caller's transaction.
+// Publish persists a DomainEvent into notification_outbox (durable) when a database is
+// configured, then wakes the relay. Without a database (unit tests) it falls back to the
+// legacy in-memory channel. It never blocks the caller's transaction.
+//
+// The short-lived context is intentional: this is a fire-and-forget hand-off after a
+// business operation, not a request-scoped call (CLAUDE.md §16 exception, same rationale
+// as the Cloudinary cleanup in candidate.Service).
 func (s *Service) Publish(evt DomainEvent) {
-	if s == nil || s.eventCh == nil {
+	if s == nil {
+		return
+	}
+	if s.db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := enqueueOutbox(ctx, s.db, evt)
+		cancel()
+		if err == nil {
+			s.SignalOutbox()
+			return
+		}
+		log.Printf("[notification] durable publish failed (type=%s), falling back to in-memory: %v", evt.Type, err)
+	}
+	if s.eventCh == nil {
 		return
 	}
 	select {
@@ -93,9 +115,18 @@ func (s *Service) StartEventListener(ctx context.Context) {
 	}
 }
 
-// ProcessEvent persists a DomainEvent into the notifications table and pushes it to the WebSocket Hub.
-// Exported so unit tests can also invoke it synchronously when needed.
+// ProcessEvent persists a DomainEvent into the notifications table and pushes it to the
+// WebSocket Hub. Exported so unit tests can also invoke it synchronously when needed.
 func (s *Service) ProcessEvent(ctx context.Context, evt DomainEvent) {
+	if err := s.processEvent(ctx, evt); err != nil {
+		log.Printf("[notification] process event type=%s user_id=%d session_id=%d: %v", evt.Type, evt.UserID, evt.SessionID, err)
+	}
+}
+
+// processEvent is the outbox-relay-facing implementation. It returns an error only when
+// delivery failed for every recipient, so a retry never duplicates notifications that were
+// already persisted for some users (at-least-once, deduplicated per successful recipient).
+func (s *Service) processEvent(ctx context.Context, evt DomainEvent) error {
 	role := strings.TrimSpace(evt.Role)
 	if role == "" {
 		role = "candidate"
@@ -110,97 +141,106 @@ func (s *Service) ProcessEvent(ctx context.Context, evt DomainEvent) {
 	}
 	content := strings.TrimSpace(evt.Content)
 	if content == "" {
-		return
+		return nil
 	}
 
 	// Case 1: Single targeted user (e.g., ProfileRejectedEvent or PaymentSuccessEvent for Candidate X)
 	if evt.UserID > 0 {
 		dto, err := s.insertRealtimeNotification(ctx, evt.UserID, role, notifType, title, content)
 		if err != nil {
-			log.Printf("[notification] persist error for user_id=%d: %v", evt.UserID, err)
-			return
+			return err
 		}
 		if s.hub != nil {
 			s.hub.SendToUser(evt.UserID, ws.EventNotificationPayload, dto)
-			switch evt.Type {
-			case TypeProfileApproved:
-				s.hub.SendToUser(evt.UserID, ws.EventProfileStatusUpdated, map[string]interface{}{
-					"account_id":          evt.UserID,
-					"status":              "verified",
-					"verification_status": "verified",
-					"eligible":            true,
-					"event_type":          string(TypeProfileApproved),
-					"message":             content,
-				})
-			case TypeProfileRejected:
-				s.hub.SendToUser(evt.UserID, ws.EventProfileStatusUpdated, map[string]interface{}{
-					"account_id":          evt.UserID,
-					"status":              "rejected",
-					"verification_status": "rejected",
-					"eligible":            false,
-					"event_type":          string(TypeProfileRejected),
-					"reason":              content,
-				})
-			case TypeProfileReopened:
-				s.hub.SendToUser(evt.UserID, ws.EventProfileStatusUpdated, map[string]interface{}{
-					"account_id":          evt.UserID,
-					"status":              "pending",
-					"verification_status": "pending",
-					"eligible":            false,
-					"event_type":          string(TypeProfileReopened),
-					"message":             content,
-				})
-			case TypeShiftChanged:
-				s.hub.SendToUser(evt.UserID, ws.EventShiftChanged, map[string]interface{}{
-					"account_id": evt.UserID,
-					"event_type": string(TypeShiftChanged),
-					"message":    content,
-				})
-			}
+			s.pushDomainEvent(evt, content)
 		}
-		return
+		return nil
 	}
 
 	// Case 2: Explicit list of targeted users (e.g., ExamCancelled or ExamRescheduled across a Session/Period)
 	if len(evt.UserIDs) > 0 {
-		seen := make(map[int64]struct{}, len(evt.UserIDs))
-		for _, uid := range evt.UserIDs {
-			if uid <= 0 {
-				continue
-			}
-			if _, dup := seen[uid]; dup {
-				continue
-			}
-			seen[uid] = struct{}{}
-			dto, err := s.insertRealtimeNotification(ctx, uid, role, notifType, title, content)
-			if err != nil {
-				log.Printf("[notification] persist error for batch user_id=%d: %v", uid, err)
-				continue
-			}
-			if s.hub != nil {
-				s.hub.SendToUser(uid, ws.EventNotificationPayload, dto)
-			}
-		}
-		return
+		return s.notifyUsers(ctx, evt.UserIDs, role, notifType, title, content)
 	}
 
 	// Case 3: Broadcast to all candidates in an Exam Session (e.g., RescheduleExam for Session Y)
 	if evt.SessionID > 0 {
 		userIDs, err := s.getSessionCandidateAccountIDs(ctx, evt.SessionID)
 		if err != nil {
-			log.Printf("[notification] lookup session candidates error for session_id=%d: %v", evt.SessionID, err)
-			return
+			return fmt.Errorf("notification: lookup session candidates (session_id=%d): %w", evt.SessionID, err)
 		}
-		for _, uid := range userIDs {
-			dto, err := s.insertRealtimeNotification(ctx, uid, role, notifType, title, content)
-			if err != nil {
-				log.Printf("[notification] persist error for session_id=%d user_id=%d: %v", evt.SessionID, uid, err)
-				continue
-			}
-			if s.hub != nil {
-				s.hub.SendToUser(uid, ws.EventNotificationPayload, dto)
-			}
+		return s.notifyUsers(ctx, userIDs, role, notifType, title, content)
+	}
+	return nil
+}
+
+// notifyUsers persists + pushes the notification for a list of accounts. It reports an
+// error only when every attempted recipient failed.
+func (s *Service) notifyUsers(ctx context.Context, userIDs []int64, role, notifType, title, content string) error {
+	seen := make(map[int64]struct{}, len(userIDs))
+	var attempted, delivered int
+	var lastErr error
+	for _, uid := range userIDs {
+		if uid <= 0 {
+			continue
 		}
+		if _, dup := seen[uid]; dup {
+			continue
+		}
+		seen[uid] = struct{}{}
+		attempted++
+		dto, err := s.insertRealtimeNotification(ctx, uid, role, notifType, title, content)
+		if err != nil {
+			lastErr = err
+			log.Printf("[notification] persist error for user_id=%d: %v", uid, err)
+			continue
+		}
+		delivered++
+		if s.hub != nil {
+			s.hub.SendToUser(uid, ws.EventNotificationPayload, dto)
+		}
+	}
+	if attempted > 0 && delivered == 0 {
+		return lastErr
+	}
+	return nil
+}
+
+// pushDomainEvent emits the domain-specific WebSocket events (profile status, shift change).
+func (s *Service) pushDomainEvent(evt DomainEvent, content string) {
+	switch evt.Type {
+	case TypeProfileApproved:
+		s.hub.SendToUser(evt.UserID, ws.EventProfileStatusUpdated, map[string]interface{}{
+			"account_id":          evt.UserID,
+			"status":              "verified",
+			"verification_status": "verified",
+			"eligible":            true,
+			"event_type":          string(TypeProfileApproved),
+			"message":             content,
+		})
+	case TypeProfileRejected:
+		s.hub.SendToUser(evt.UserID, ws.EventProfileStatusUpdated, map[string]interface{}{
+			"account_id":          evt.UserID,
+			"status":              "rejected",
+			"verification_status": "rejected",
+			"eligible":            false,
+			"event_type":          string(TypeProfileRejected),
+			"reason":              content,
+		})
+	case TypeProfileReopened:
+		s.hub.SendToUser(evt.UserID, ws.EventProfileStatusUpdated, map[string]interface{}{
+			"account_id":          evt.UserID,
+			"status":              "pending",
+			"verification_status": "pending",
+			"eligible":            false,
+			"event_type":          string(TypeProfileReopened),
+			"message":             content,
+		})
+	case TypeShiftChanged:
+		s.hub.SendToUser(evt.UserID, ws.EventShiftChanged, map[string]interface{}{
+			"account_id": evt.UserID,
+			"event_type": string(TypeShiftChanged),
+			"message":    content,
+		})
 	}
 }
 

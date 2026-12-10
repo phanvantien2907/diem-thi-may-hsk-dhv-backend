@@ -332,13 +332,30 @@ func (s *Service) ProcessWebhook(ctx context.Context, payload request.PayOSWebho
 		return fmt.Errorf("signature: %w", err)
 	}
 
-	// 2. Call the stored procedure — it does everything atomically:
+	rawJSON, _ := json.Marshal(payload)
+	if _, err := s.applyPayOSWebhook(ctx, payload, rawJSON); err != nil {
+		// Signature đã hợp lệ: lỗi DB/transient không được làm mất webhook vì PayOS
+		// ngừng retry sau khi nhận 200 OK → đưa vào hàng đợi retry để worker xử lý lại.
+		if !errors.Is(err, errWebhookAmountMismatch) {
+			if enqErr := s.enqueueWebhookRetry(ctx, payload, rawJSON, err); enqErr != nil {
+				log.Printf("[payment] webhook retry enqueue failed for order_code=%d: %v", payload.Data.OrderCode, enqErr)
+			}
+		}
+		return err
+	}
+	return nil
+}
+
+// applyPayOSWebhook runs the atomic stored procedure plus the audit/realtime fan-out.
+// It is shared by the synchronous callback path and the retry worker so both behave exactly
+// the same on replay (the procedure itself is idempotent).
+func (s *Service) applyPayOSWebhook(ctx context.Context, payload request.PayOSWebhookPayload, rawJSON []byte) (int64, error) {
+	// Call the stored procedure — it does everything atomically:
 	//    - Logs raw webhook to payment_webhook_logs
 	//    - SELECT FOR UPDATE on payment row
 	//    - Idempotency guard (already processed → returns -1)
 	//    - Update payment status + gateway_trans_id
 	//    - Confirm registration + book seat (if success)
-	rawJSON, _ := json.Marshal(payload)
 	isSuccess := payload.Code == "00" && payload.Success
 
 	var resultID int64
@@ -351,7 +368,7 @@ func (s *Service) ProcessWebhook(ctx context.Context, payload request.PayOSWebho
 	).Scan(&resultID)
 	if err != nil {
 		log.Printf("[payment] webhook: fn_process_payos_webhook failed for order_code=%d: %v", payload.Data.OrderCode, err)
-		return fmt.Errorf("payment: process webhook: %w", err)
+		return 0, fmt.Errorf("payment: process webhook: %w", err)
 	}
 
 	// resultID semantics:
@@ -365,7 +382,7 @@ func (s *Service) ProcessWebhook(ctx context.Context, payload request.PayOSWebho
 		log.Printf("[payment] webhook: order_code=%d already processed, skipping", payload.Data.OrderCode)
 	case resultID == -2:
 		log.Printf("[payment] webhook: amount mismatch for order_code=%d (possible underpayment/overpayment)", payload.Data.OrderCode)
-		return fmt.Errorf("amount mismatch")
+		return 0, errWebhookAmountMismatch
 	default:
 		// Audit log (outside the procedure, non-fatal).
 		action := auditenum.AuditActionPayment
@@ -375,14 +392,16 @@ func (s *Service) ProcessWebhook(ctx context.Context, payload request.PayOSWebho
 		}
 		newVal, _ := json.Marshal(map[string]any{"status": status, "gateway_ref": payload.Data.Reference})
 		oldVal, _ := json.Marshal(map[string]any{"status": "pending"})
-		_ = s.auditSvc.Log(ctx, nil, auditreq.CreateAuditLogRequestDTO{
-			Action:      action.String(),
-			EntityTable: auditenum.AuditEntityPayment.String(),
-			EntityID:    resultID,
-			OldValue:    oldVal,
-			NewValue:    newVal,
-		})
-		log.Printf("[payment] webhook: payment_id=%d updated to %s", resultID, status)
+		if s.auditSvc != nil {
+			_ = s.auditSvc.Log(ctx, nil, auditreq.CreateAuditLogRequestDTO{
+				Action:      action.String(),
+				EntityTable: auditenum.AuditEntityPayment.String(),
+				EntityID:    resultID,
+				OldValue:    oldVal,
+				NewValue:    newVal,
+			})
+		}
+		// (The duplicated log line was removed alongside the audit guard.)
 		log.Printf("[payment] webhook: payment_id=%d updated to %s", resultID, status)
 
 		// Broadcast real-time event and emit PAYMENT_SUCCESS notification if successful
@@ -408,7 +427,7 @@ func (s *Service) ProcessWebhook(ctx context.Context, payload request.PayOSWebho
 		}
 	}
 
-	return nil
+	return resultID, nil
 }
 
 // ─── UC2: Candidate payment history ─────────────────────────────────────────

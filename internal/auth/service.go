@@ -30,7 +30,9 @@ import (
 
 const (
 	maxFailedAttempts    = 5
-	lockDuration         = 15 * time.Minute
+	lockDurationTier1    = 5 * time.Minute
+	lockDurationTier2    = 15 * time.Minute
+	maxLockStrikes       = 3
 	maxFailedPinAttempts = 5
 	pinLockDuration      = 15 * time.Minute
 	piiAccessTTL         = 5 * time.Minute
@@ -44,6 +46,10 @@ var ErrDuplicateEmail = errors.New("Địa chỉ email này đã được sử d
 
 // ErrAccountDisabled is returned when attempting to authenticate or use a deactivated account.
 var ErrAccountDisabled = errors.New("tài khoản đã bị vô hiệu hóa")
+
+// ErrAccountAdminLocked is returned when an account reached the maximum lockout strikes
+// and requires an administrator to unlock it.
+var ErrAccountAdminLocked = errors.New("tài khoản đã bị tạm khóa do đăng nhập sai quá nhiều lần. Vui lòng liên hệ với quản trị viên để được hỗ trợ")
 
 // ErrAccountNotFound is returned when the target account does not exist.
 var ErrAccountNotFound = errors.New("không tìm thấy tài khoản")
@@ -227,7 +233,9 @@ func (s *Service) Login(ctx context.Context, req request.LoginRequestDTO, ip, de
 	err := s.db.QueryRowContext(ctx, `
 		SELECT account_id, account_password_hash,
 		       CASE WHEN account_is_deleted THEN 'disabled' ELSE account_status END AS account_status,
-		       account_failed_login_count, account_locked_until, account_must_change_password
+		       account_failed_login_count, account_locked_until, account_must_change_password,
+		       COALESCE(account_lock_strike_count, 0),
+		       COALESCE(account_requires_admin_unlock, FALSE)
 		FROM accounts
 		WHERE (account_username = $1 OR account_email = $1)
 		ORDER BY account_is_deleted ASC, account_id DESC
@@ -236,6 +244,7 @@ func (s *Service) Login(ctx context.Context, req request.LoginRequestDTO, ip, de
 	).Scan(
 		&e.AccountID, &e.AccountPasswordHash, &e.AccountStatus,
 		&e.AccountFailedLoginCount, &e.AccountLockedUntil, &e.AccountMustChangePassword,
+		&e.AccountLockStrikeCount, &e.AccountRequiresAdminUnlock,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return response.TokenPairResponseDTO{}, errors.New("thông tin đăng nhập không chính xác")
@@ -248,27 +257,80 @@ func (s *Service) Login(ctx context.Context, req request.LoginRequestDTO, ip, de
 		return response.TokenPairResponseDTO{}, ErrAccountDisabled
 	}
 
-	// Check lockout
-	if e.AccountLockedUntil != nil && time.Now().Before(*e.AccountLockedUntil) {
-		remaining := time.Until(*e.AccountLockedUntil).Round(time.Second)
+	if e.AccountRequiresAdminUnlock {
+		return response.TokenPairResponseDTO{}, ErrAccountAdminLocked
+	}
+
+	now := time.Now().UTC()
+
+	// Check temporary lockout window.
+	if e.AccountLockedUntil != nil && now.Before(*e.AccountLockedUntil) {
+		remaining := e.AccountLockedUntil.Sub(now).Round(time.Second)
+		if remaining < time.Second {
+			remaining = time.Second
+		}
 		return response.TokenPairResponseDTO{}, fmt.Errorf("tài khoản bị khóa tạm thời, thử lại sau %s", formatDurationVN(remaining))
+	}
+
+	// If a previous temporary lock has expired, reset failed attempt baseline for this strike round.
+	failedBaseline := int(e.AccountFailedLoginCount)
+	if e.AccountLockedUntil != nil && !now.Before(*e.AccountLockedUntil) {
+		failedBaseline = 0
 	}
 
 	// Verify password
 	if err := utils.CheckPassword(e.AccountPasswordHash, req.Password); err != nil {
-		// Increment failed count + potentially lock
-		newCount := e.AccountFailedLoginCount + 1
+		newCount := failedBaseline + 1
 		if newCount >= maxFailedAttempts {
-			lockedUntil := time.Now().Add(lockDuration)
+			nextStrike := e.AccountLockStrikeCount + 1
+			if nextStrike >= maxLockStrikes {
+				_, _ = s.db.ExecContext(ctx, `
+					UPDATE accounts
+					SET account_failed_login_count    = $1,
+					    account_locked_until          = NULL,
+					    account_status                = 'locked',
+					    account_lock_strike_count     = $2,
+					    account_requires_admin_unlock = TRUE
+					WHERE account_id = $3`,
+					newCount, nextStrike, e.AccountID,
+				)
+				if s.auditSvc != nil {
+					_ = s.auditSvc.Log(ctx, nil, auditreq.CreateAuditLogRequestDTO{
+						ActorAccountID: &e.AccountID,
+						Action:         auditenum.AuditActionUpdate.String(),
+						EntityTable:    auditenum.AuditEntityAccount.String(),
+						EntityID:       e.AccountID,
+						NewValue:       mustMarshal(map[string]any{"event": "login_locked_admin_required", "strike": nextStrike}),
+					})
+				}
+				return response.TokenPairResponseDTO{}, ErrAccountAdminLocked
+			}
+
+			dur := lockDurationTier1
+			if nextStrike >= 2 {
+				dur = lockDurationTier2
+			}
+			lockedUntil := now.Add(dur)
 			_, _ = s.db.ExecContext(ctx, `
 				UPDATE accounts
-				SET account_failed_login_count = $1,
-				    account_locked_until       = $2,
-				    account_status             = 'locked'
-				WHERE account_id = $3`,
-				newCount, lockedUntil, e.AccountID,
+				SET account_failed_login_count    = $1,
+				    account_locked_until          = $2,
+				    account_status                = 'locked',
+				    account_lock_strike_count     = $3,
+				    account_requires_admin_unlock = FALSE
+				WHERE account_id = $4`,
+				newCount, lockedUntil, nextStrike, e.AccountID,
 			)
-			return response.TokenPairResponseDTO{}, fmt.Errorf("đăng nhập sai quá %d lần, tài khoản bị khóa 15 phút", maxFailedAttempts)
+			if s.auditSvc != nil {
+				_ = s.auditSvc.Log(ctx, nil, auditreq.CreateAuditLogRequestDTO{
+					ActorAccountID: &e.AccountID,
+					Action:         auditenum.AuditActionUpdate.String(),
+					EntityTable:    auditenum.AuditEntityAccount.String(),
+					EntityID:       e.AccountID,
+					NewValue:       mustMarshal(map[string]any{"event": "login_locked_temporary", "strike": nextStrike, "duration_seconds": int(dur.Seconds())}),
+				})
+			}
+			return response.TokenPairResponseDTO{}, fmt.Errorf("đăng nhập sai quá %d lần, tài khoản bị khóa tạm thời %s", maxFailedAttempts, formatDurationVN(dur))
 		}
 		_, _ = s.db.ExecContext(ctx,
 			`UPDATE accounts SET account_failed_login_count = $1 WHERE account_id = $2`,
@@ -277,17 +339,17 @@ func (s *Service) Login(ctx context.Context, req request.LoginRequestDTO, ip, de
 		return response.TokenPairResponseDTO{}, errors.New("thông tin đăng nhập không chính xác")
 	}
 
-	// Reset failed count, unlock on success, and update last login time.
-	// Using time.Now().UTC() instead of NOW() ensures the Go application controls the exact timestamp,
-	// which is a best practice for globally distributed systems and makes debugging/testing easier.
+	// Reset failed count, strike count, unlock on success, and update last login time.
 	if _, err := s.db.ExecContext(ctx, `
 		UPDATE accounts
-		SET account_failed_login_count = 0,
-		    account_locked_until       = NULL,
-		    account_status             = 'active',
-		    account_last_login_at      = $2
+		SET account_failed_login_count    = 0,
+		    account_locked_until          = NULL,
+		    account_status                = 'active',
+		    account_lock_strike_count     = 0,
+		    account_requires_admin_unlock = FALSE,
+		    account_last_login_at         = $2
 		WHERE account_id = $1`,
-		e.AccountID, time.Now().UTC(),
+		e.AccountID, now,
 	); err != nil {
 		// Do not silently ignore errors in production.
 		return response.TokenPairResponseDTO{}, fmt.Errorf("auth: update account login success: %w", err)
@@ -1108,9 +1170,11 @@ func (s *Service) ReactivateAccountByAdmin(ctx context.Context, adminID, targetI
 		    account_is_deleted = FALSE,
 		    account_deleted_at = NULL,
 		    account_failed_login_count = 0,
-		    account_locked_until = NULL
+		    account_locked_until = NULL,
+		    account_lock_strike_count = 0,
+		    account_requires_admin_unlock = FALSE
 		WHERE account_id = $1
-		  AND (account_is_deleted = TRUE OR account_status = 'disabled')`,
+		  AND (account_is_deleted = TRUE OR account_status IN ('disabled', 'deactivated', 'locked') OR account_requires_admin_unlock = TRUE)`,
 		targetID,
 	)
 	if err != nil {
