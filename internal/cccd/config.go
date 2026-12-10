@@ -41,7 +41,7 @@ func DefaultConfig() Config {
 		MaxUploadBytes:          5 * 1024 * 1024, // 5 MB
 		MinImageWidth:           0,               // Relaxed: allow arbitrary resolutions and orientations
 		MinImageHeight:          0,               // Relaxed: allow portrait/square orientations
-		MaxImageEdge:            1600,
+		MaxImageEdge:            1280,
 		MinSharpness:            0.0, // Relaxed: let Gemini Vision handle camera noise
 		MinBrightness:           0.0, // Relaxed: let Gemini Vision handle dim lighting
 		MaxBrightness:           255.0,

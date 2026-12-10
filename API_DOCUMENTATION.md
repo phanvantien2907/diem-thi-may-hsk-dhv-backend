@@ -3,10 +3,25 @@
 > **Base URL:** `http://<host>:<port>/api/v1`
 > **Content-Type:** `application/json`
 > **Ngôn ngữ lỗi:** Tiếng Việt (tất cả thông báo lỗi trả về bằng Tiếng Việt)
-> **Phiên bản:** v1.2.14
-> **Cập nhật lần cuối:** 2026-11-28
+> **Phiên bản:** v1.2.15
+> **Cập nhật lần cuối:** 2026-12-10
 
 ## Changelog
+
+### v1.2.15 (2026-12-10)
+- ⚡ **Zero-Recall OCR Buffer, Dual-Key Cache & Token-Optimized Crop Pipeline (Full-Stack)**:
+  - **Frontend (`imageTransform.ts`, `ImageCropDialog.tsx`, `useOCRScanner.ts`, `DocumentForm.tsx`, `IdUploadDropzone.tsx`, `ImageDropzone.tsx`)**:
+    - Giảm kích thước ảnh xuất từ `<canvas>` xuống cạnh dài tối đa **`<= 1280px`** (chất lượng JPEG **`0.85`**) nhằm tiết kiệm băng thông tải lên và giảm token đầu vào Gemini Vision mà vẫn giữ nguyên độ sắc nét dấu Tiếng Việt.
+    - Bổ sung bộ đệm RAM theo dấu vân tay ảnh gốc chưa cắt (`sourceHash = SHA-256(originalFileBytes) + ":" + side`) trong `useOCRScanner.ts`. Khi thí sinh bấm *"Chỉnh sửa khung hình"* (Re-crop) trên cùng tệp gốc và xác nhận, Frontend cập nhật ảnh xem trước và điền lại form tức thì (`< 5ms`) từ bộ đệm mà **không gọi lại API OCR**.
+    - Gắn header `X-Source-Image-Hash: <sourceHash>` khi tải ảnh lên; bổ sung nút **"Quét lại AI"** gửi kèm `X-Force-Rescan: true` để bỏ qua cache khi người dùng chủ động yêu cầu quét lại.
+  - **Backend (`internal/cccd/config.go`, `dhash.go`, `service.go`, `handler.go`, `handlers/cccd_upload.go`, `worker/ocr_engine.go`)**:
+    - Hạ `MaxImageEdge` mặc định trong bộ tiền xử lý từ `1600px` xuống **`1280px`**.
+    - Đọc hai HTTP header tùy chọn `X-Source-Image-Hash` và `X-Force-Rescan` trên cả `POST /api/v1/cccd/extract` và `POST /api/v1/cccd/upload`.
+    - **Dual-Key O(1) Cache**: Trừ khi `X-Force-Rescan: true`, kiểm tra đồng thời `cropped_key = sha256(cropped_bytes + model + prompt_ver + second_pass)` và `source_key = sha256(source_image_hash + account_id + model + prompt_ver)` trước khi tiền xử lý và gọi Gemini. Khi trúng cache (`errorCode == 0`), bỏ qua hoàn toàn bước tiền xử lý + Gemini API và phát sự kiện WebSocket (`CCCD_EXTRACTED` / `ocr_completed` / `ocr_back_completed`) tức thì (`< 15ms`).
+    - **Perceptual `dHash` Fallback (`dhash.go`)**: Tính dấu vân tay cảm nhận 64-bit (`dHash`) trong RAM; nếu tồn tại mục cache hợp lệ (`errorCode == 0`) của **cùng `account_id`** có khoảng cách Hamming `<= 4`, trả về ngay không gọi lại Gemini (vẫn đảm bảo cô lập nghiêm ngặt giữa các tài khoản).
+  - **CORS Preflight & Resilient Fallback (`internal/middleware/cors.go`, `useOCRScanner.ts`)**:
+    - Bổ sung `X-Source-Image-Hash`, `X-Force-Rescan`, `X-PII-Access-Token` vào `Access-Control-Allow-Headers` (`Origin, Content-Type, Accept, Authorization, X-Request-ID, Idempotency-Key, X-Source-Image-Hash, X-Force-Rescan, X-PII-Access-Token`) để không bị trình duyệt chặn ở bước `OPTIONS` preflight.
+    - Hỗ trợ truyền dự phòng qua `multipart/form-data` (`source_image_hash`, `force_rescan`) kèm cơ chế tự động retry không custom `X-*` header nếu qua proxy/tunnel chặn custom header; đồng thời tách riêng `OCRUploadAbortedError` (`AbortError`) và phân loại chính xác mã lỗi HTTP `401`/`413`/`429`/`5xx`.
 
 ### v1.2.14 (2026-11-28)
 - 🖼️ **Nâng cấp Pipeline Tiền xử lý Ảnh CCCD/CMND Thuần Go (`internal/cccd/preprocess`, `CGO_ENABLED=0`)**:
@@ -6313,6 +6328,8 @@ Endpoint Ingestion tốc độ cao (< 50ms), tiếp nhận file ảnh (`.jpg`, `
 |---|---|---|---|
 | `image` (hoặc `file`) | form-data | ✅ | File ảnh CCCD thực sự (`.jpg`, `.JPG`, `.jpeg`, `.png` — xác thực magic bytes `image/jpeg`/`image/png`), ≤ 5 MB |
 | `side` | form-data / query | ❌ | Mặt thẻ cần quét: `"front"` (mặc định, mặt trước) hoặc `"back"` (mặt sau) |
+| `X-Source-Image-Hash` | header (hoặc `source_image_hash` form-data) | ❌ | Dấu vân tay `SHA-256(originalFileBytes) + ":" + side` của ảnh gốc trước khi cắt; kích hoạt Dual-Key O(1) Cache bỏ qua tiền xử lý và Gemini khi re-crop (yêu cầu khai báo trong CORS `Access-Control-Allow-Headers`) |
+| `X-Force-Rescan` | header (hoặc `force_rescan` form-data) | ❌ | Đặt `"true"` khi người dùng bấm *"Quét lại AI"* để bỏ qua cả Dual-Key Cache lẫn Perceptual `dHash` Cache (yêu cầu khai báo trong CORS `Access-Control-Allow-Headers`) |
 
 **Response 202 Accepted** (Phản hồi tức thì < 50ms)
 
@@ -6399,6 +6416,8 @@ Endpoint Ingestion tốc độ cao (< 50ms), tiếp nhận file ảnh (`.jpg`, `
 | `image` (hoặc `file`) | form-data | ✅ | Ảnh 1 mặt thẻ (`.jpg`, `.JPG`, `.jpeg`, `.png` — xác thực magic bytes `image/jpeg`/`image/png`), ≤ 5 MB |
 | `sync` | query | ❌ | `true` để chờ kết quả đồng bộ (chỉ dùng cho debug/kiểm thử; có thể bị cắt bởi WriteTimeout) |
 | `X-Request-ID` | header | ❌ | Mã tác vụ do client tự sinh; nếu bỏ trống server tự sinh 12 ký tự hex |
+| `X-Source-Image-Hash` | header (hoặc `source_image_hash` form-data) | ❌ | Dấu vân tay `SHA-256` của ảnh gốc trước khi cắt; dùng cho Dual-Key O(1) Cache (`source_key = sha256(source_image_hash + account_id + model + prompt_ver)`). Khi trúng cache (`errorCode == 0`), bỏ qua tiền xử lý + Gemini và phát ngay `CCCD_EXTRACTED` qua WebSocket. Bắt buộc được phép trong CORS `Access-Control-Allow-Headers` |
+| `X-Force-Rescan` | header (hoặc `force_rescan` form-data) | ❌ | Đặt `"true"` để bỏ qua toàn bộ lớp cache (`cropped_key`, `source_key`, và perceptual `dHash` Hamming `<= 4`) và gọi trực tiếp Gemini API. Bắt buộc được phép trong CORS `Access-Control-Allow-Headers` |
 
 **Response 202 Accepted** (mặc định)
 

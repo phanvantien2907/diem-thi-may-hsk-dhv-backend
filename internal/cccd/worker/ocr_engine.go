@@ -3,9 +3,15 @@ package worker
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"log"
+	"math/bits"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -43,6 +49,18 @@ type activeTaskCancel struct {
 	cancel context.CancelFunc
 }
 
+type workerCacheEntry struct {
+	result    *models.OCRResultData
+	expiresAt time.Time
+}
+
+type workerDHashEntry struct {
+	dHash     uint64
+	side      string
+	result    *models.OCRResultData
+	expiresAt time.Time
+}
+
 // WorkerPool manages background worker goroutines that process OCR tasks asynchronously.
 type WorkerPool struct {
 	engine        OCREngine
@@ -59,6 +77,9 @@ type WorkerPool struct {
 	tasks         map[string]models.OCREventPayload
 	cancelsMu     sync.Mutex
 	activeCancels map[string]activeTaskCancel
+	cacheMu       sync.Mutex
+	resultCache   map[string]workerCacheEntry
+	dhashByUser   map[int64][]workerDHashEntry
 }
 
 // NewWorkerPool constructs a production-ready WorkerPool.
@@ -85,6 +106,8 @@ func NewWorkerPool(
 		workers:       concurrency,
 		tasks:         make(map[string]models.OCREventPayload),
 		activeCancels: make(map[string]activeTaskCancel),
+		resultCache:   make(map[string]workerCacheEntry),
+		dhashByUser:   make(map[int64][]workerDHashEntry),
 	}
 }
 
@@ -168,12 +191,90 @@ func (wp *WorkerPool) janitorLoop(ctx context.Context) {
 
 func (wp *WorkerPool) evictExpiredTasks(now time.Time) {
 	wp.tasksMu.Lock()
-	defer wp.tasksMu.Unlock()
 	for id, rec := range wp.tasks {
 		if now.Sub(rec.Timestamp) > DefaultTaskTTL {
 			delete(wp.tasks, id)
 		}
 	}
+	wp.tasksMu.Unlock()
+
+	wp.cacheMu.Lock()
+	for k, e := range wp.resultCache {
+		if now.After(e.expiresAt) {
+			delete(wp.resultCache, k)
+		}
+	}
+	for uid, entries := range wp.dhashByUser {
+		kept := entries[:0]
+		for _, e := range entries {
+			if now.Before(e.expiresAt) {
+				kept = append(kept, e)
+			}
+		}
+		if len(kept) == 0 {
+			delete(wp.dhashByUser, uid)
+		} else {
+			wp.dhashByUser[uid] = kept
+		}
+	}
+	wp.cacheMu.Unlock()
+}
+
+func workerCroppedKey(imageBytes []byte, side string) string {
+	h := sha256.New()
+	h.Write(imageBytes)
+	h.Write([]byte("|side=" + side))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func workerSourceKey(sourceHash string, userID int64, side string) string {
+	if sourceHash == "" {
+		return ""
+	}
+	h := sha256.New()
+	h.Write([]byte(fmt.Sprintf("src=%s|uid=%d|side=%s", sourceHash, userID, side)))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func computeWorkerDHash(raw []byte) (uint64, bool) {
+	if len(raw) == 0 {
+		return 0, false
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return 0, false
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w <= 0 || h <= 0 {
+		return 0, false
+	}
+	var gray [8][9]uint32
+	for y := 0; y < 8; y++ {
+		sy := b.Min.Y + (y*h+h/2)/8
+		if sy >= b.Max.Y {
+			sy = b.Max.Y - 1
+		}
+		for x := 0; x < 9; x++ {
+			sx := b.Min.X + (x*w+w/2)/9
+			if sx >= b.Max.X {
+				sx = b.Max.X - 1
+			}
+			r, g, bl, _ := img.At(sx, sy).RGBA()
+			gray[y][x] = (299*r + 587*g + 114*bl) / 1000
+		}
+	}
+	var hash uint64
+	var bit uint
+	for y := 0; y < 8; y++ {
+		for x := 0; x < 8; x++ {
+			if gray[y][x] > gray[y][x+1] {
+				hash |= 1 << bit
+			}
+			bit++
+		}
+	}
+	return hash, true
 }
 
 func (wp *WorkerPool) workerLoop(ctx context.Context, workerID int) {
@@ -308,7 +409,67 @@ func (wp *WorkerPool) processTask(ctx context.Context, task models.OCRTask) {
 	}
 	wp.cancelsMu.Unlock()
 
-	// 1. Transition: PROCESSING
+	// 1. Dual-Key O(1) & Perceptual dHash Fast-Path Cache (unless ForceRescan)
+	croppedKey := workerCroppedKey(task.ImageBytes, task.Side)
+	sourceKey := workerSourceKey(task.SourceImageHash, task.UserID, task.Side)
+	var dHash uint64
+	var hasDHash bool
+
+	if !task.ForceRescan {
+		now := time.Now()
+		wp.cacheMu.Lock()
+		var cachedRes *models.OCRResultData
+		if e, ok := wp.resultCache[croppedKey]; ok && now.Before(e.expiresAt) {
+			cachedRes = e.result
+		} else if sourceKey != "" {
+			if e, ok := wp.resultCache[sourceKey]; ok && now.Before(e.expiresAt) {
+				cachedRes = e.result
+				wp.resultCache[croppedKey] = e
+			}
+		}
+		wp.cacheMu.Unlock()
+
+		if cachedRes == nil {
+			dHash, hasDHash = computeWorkerDHash(task.ImageBytes)
+			if hasDHash {
+				wp.cacheMu.Lock()
+				for _, e := range wp.dhashByUser[task.UserID] {
+					if now.Before(e.expiresAt) && e.side == task.Side && bits.OnesCount64(dHash^e.dHash) <= 4 {
+						cachedRes = e.result
+						break
+					}
+				}
+				wp.cacheMu.Unlock()
+			}
+		}
+
+		if cachedRes != nil {
+			cloned := *cachedRes
+			if task.Side != "" {
+				cloned.Side = task.Side
+			}
+			eventName := "ocr_completed"
+			if cloned.Side == "back" {
+				eventName = "ocr_back_completed"
+			}
+			wp.emitEvent(models.OCREventPayload{
+				Event:     eventName,
+				RequestID: task.TaskID,
+				TaskID:    task.TaskID,
+				AccountID: task.UserID,
+				UserID:    task.UserID,
+				Side:      cloned.Side,
+				Status:    models.StatusCompleted,
+				Progress:  100,
+				Data:      &cloned,
+				Timestamp: time.Now().UTC(),
+			})
+			log.Printf("[ocr_worker] task %s (%s) resolved from fast-path cache for user %d", task.TaskID, eventName, task.UserID)
+			return
+		}
+	}
+
+	// 2. Transition: PROCESSING
 	wp.emitEvent(models.OCREventPayload{
 		Event:     "ocr_progress",
 		RequestID: task.TaskID,
@@ -320,7 +481,7 @@ func (wp *WorkerPool) processTask(ctx context.Context, task models.OCRTask) {
 		Timestamp: time.Now().UTC(),
 	})
 
-	// 2. Perform in-memory text extraction using task-scoped context (cancellable)
+	// 3. Perform in-memory text extraction using task-scoped context (cancellable)
 	res, err := wp.engine.ExtractText(taskCtx, task.ImageBytes)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || (taskCtx.Err() != nil && errors.Is(taskCtx.Err(), context.Canceled)) {
@@ -354,6 +515,36 @@ func (wp *WorkerPool) processTask(ctx context.Context, task models.OCRTask) {
 		side = "front"
 	}
 	res.Side = side
+
+	// Store successful result in Dual-Key + Perceptual dHash cache (3-minute TTL)
+	if !hasDHash {
+		dHash, hasDHash = computeWorkerDHash(task.ImageBytes)
+	}
+	expiresAt := time.Now().Add(DefaultTaskTTL)
+	cachedCopy := *res
+	entry := workerCacheEntry{
+		result:    &cachedCopy,
+		expiresAt: expiresAt,
+	}
+	wp.cacheMu.Lock()
+	wp.resultCache[croppedKey] = entry
+	if sourceKey != "" {
+		wp.resultCache[sourceKey] = entry
+	}
+	if hasDHash {
+		existing := wp.dhashByUser[task.UserID]
+		existing = append(existing, workerDHashEntry{
+			dHash:     dHash,
+			side:      side,
+			result:    &cachedCopy,
+			expiresAt: expiresAt,
+		})
+		if len(existing) > 16 {
+			existing = existing[len(existing)-16:]
+		}
+		wp.dhashByUser[task.UserID] = existing
+	}
+	wp.cacheMu.Unlock()
 
 	eventName := "ocr_completed"
 	if side == "back" {

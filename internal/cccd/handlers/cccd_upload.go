@@ -142,15 +142,27 @@ func (h *UploadHandler) Upload(c *gin.Context) {
 		side = "front"
 	}
 
+	sourceImageHash := strings.TrimSpace(c.GetHeader("X-Source-Image-Hash"))
+	if sourceImageHash == "" {
+		sourceImageHash = strings.TrimSpace(c.PostForm("source_image_hash"))
+	}
+	forceRescanRaw := strings.TrimSpace(c.GetHeader("X-Force-Rescan"))
+	if forceRescanRaw == "" {
+		forceRescanRaw = strings.TrimSpace(c.PostForm("force_rescan"))
+	}
+	forceRescan := strings.EqualFold(forceRescanRaw, "true") || forceRescanRaw == "1"
+
 	// 7. Enqueue in-memory task for Go Worker Pool
 	taskID := uuid.New().String()
 	task := models.OCRTask{
-		TaskID:     taskID,
-		UserID:     userID,
-		Side:       side,
-		ImageBytes: rawBytes,
-		MimeType:   detectedMime,
-		CreatedAt:  time.Now().UTC(),
+		TaskID:          taskID,
+		UserID:          userID,
+		Side:            side,
+		SourceImageHash: sourceImageHash,
+		ForceRescan:     forceRescan,
+		ImageBytes:      rawBytes,
+		MimeType:        detectedMime,
+		CreatedAt:       time.Now().UTC(),
 	}
 
 	if err := h.workerPool.Enqueue(task); err != nil {

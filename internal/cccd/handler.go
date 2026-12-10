@@ -98,13 +98,28 @@ func (h *Handler) Extract(c *gin.Context) {
 	}
 
 	requestID := strings.TrimSpace(c.GetHeader("X-Request-ID"))
+	sourceImageHash := strings.TrimSpace(c.GetHeader("X-Source-Image-Hash"))
+	if sourceImageHash == "" {
+		sourceImageHash = strings.TrimSpace(c.PostForm("source_image_hash"))
+	}
+	forceRescanRaw := strings.TrimSpace(c.GetHeader("X-Force-Rescan"))
+	if forceRescanRaw == "" {
+		forceRescanRaw = strings.TrimSpace(c.PostForm("force_rescan"))
+	}
+	forceRescan := strings.EqualFold(forceRescanRaw, "true") || forceRescanRaw == "1"
+	accountID := utils.MustAccountID(c)
+	extractOpts := ExtractOptions{
+		AccountID:       accountID,
+		SourceImageHash: sourceImageHash,
+		ForceRescan:     forceRescan,
+	}
 
 	if q.Sync {
-		utils.OK(c, h.svc.Process(c.Request.Context(), rawBytes, requestID))
+		utils.OK(c, h.svc.ProcessWithOptions(c.Request.Context(), rawBytes, requestID, extractOpts))
 		return
 	}
 
-	job, err := h.svc.EnqueueAsync(utils.MustAccountID(c), rawBytes, requestID)
+	job, err := h.svc.EnqueueAsyncWithOptions(accountID, rawBytes, requestID, extractOpts)
 	if err != nil {
 		var pErr *PipelineError
 		if errors.As(err, &pErr) && pErr.Code != ErrCodeExtractionFailed {

@@ -72,12 +72,14 @@ type OCREventPayload struct {
 
 // OCRTask represents a zero-disk, in-memory unit of work inside the Go Worker Pool queue.
 type OCRTask struct {
-	TaskID     string             `json:"task_id"`
-	UserID     int64              `json:"user_id"`
-	Side       string             `json:"side,omitempty"` // "front" | "back"
-	ImageBytes []byte             `json:"-"`              // In-memory image bytes (never written to disk)
-	MimeType   string             `json:"mime_type,omitempty"`
-	CreatedAt  time.Time          `json:"created_at"`
-	Ctx        context.Context    `json:"-"`
-	Cancel     context.CancelFunc `json:"-"`
+	TaskID          string             `json:"task_id"`
+	UserID          int64              `json:"user_id"`
+	Side            string             `json:"side,omitempty"` // "front" | "back"
+	SourceImageHash string             `json:"source_image_hash,omitempty"`
+	ForceRescan     bool               `json:"force_rescan,omitempty"`
+	ImageBytes      []byte             `json:"-"` // In-memory image bytes (never written to disk)
+	MimeType        string             `json:"mime_type,omitempty"`
+	CreatedAt       time.Time          `json:"created_at"`
+	Ctx             context.Context    `json:"-"`
+	Cancel          context.CancelFunc `json:"-"`
 }

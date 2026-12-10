@@ -29,6 +29,19 @@ type cachedBuildResult struct {
 	expiresAt time.Time
 }
 
+type dhashCacheEntry struct {
+	dHash     uint64
+	result    *entities.BuildResult
+	expiresAt time.Time
+}
+
+// ExtractOptions carries optional request-scoped cache and identity hints for CCCD extraction.
+type ExtractOptions struct {
+	AccountID       int64
+	SourceImageHash string
+	ForceRescan     bool
+}
+
 type inflightExtraction struct {
 	done   chan struct{}
 	result *entities.BuildResult
@@ -39,6 +52,7 @@ type asyncTask struct {
 	userID     int64
 	requestID  string
 	imageBytes []byte
+	opts       ExtractOptions
 }
 
 type activeJobCancel struct {
@@ -65,6 +79,24 @@ func ComputeCacheKey(imageBytes []byte, modelName string, promptVersionHash stri
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// ComputeSourceCacheKey computes a versioned SHA-256 key over the uncropped source image hash,
+// the owning account ID, the active Gemini model name, and the prompt version hash:
+// source_key = sha256(source_image_hash + account_id + model + prompt_ver).
+func ComputeSourceCacheKey(sourceImageHash string, accountID int64, modelName string, promptVersionHash string) string {
+	if sourceImageHash == "" {
+		return ""
+	}
+	h := sha256.New()
+	h.Write([]byte("src=" + sourceImageHash))
+	h.Write([]byte(fmt.Sprintf("|acc=%d", accountID)))
+	h.Write([]byte("|model=" + NormalizeGeminiModelName(modelName)))
+	if promptVersionHash == "" {
+		promptVersionHash = PromptVersionHash()
+	}
+	h.Write([]byte("|prompt=" + promptVersionHash))
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 // Service orchestrates image preprocessing, 2-pass Gemini extraction, cross-validation,
 // and asynchronous worker execution with real-time WebSocket push notifications.
 type Service struct {
@@ -82,9 +114,10 @@ type Service struct {
 	cancelsMu     sync.Mutex
 	activeCancels map[string]activeJobCancel
 
-	dedupMu  sync.Mutex
-	cache    map[string]cachedBuildResult
-	inflight map[string]*inflightExtraction
+	dedupMu        sync.Mutex
+	cache          map[string]cachedBuildResult
+	dhashByAccount map[int64][]dhashCacheEntry
+	inflight       map[string]*inflightExtraction
 }
 
 // NewService constructs an IdCardService with a concurrency semaphore and async job queue.
@@ -108,6 +141,7 @@ func NewService(extractor IdCardExtractor, cfg Config, todayFn func() time.Time)
 		jobs:              make(map[string]*entities.AsyncJobRecord),
 		activeCancels:     make(map[string]activeJobCancel),
 		cache:             make(map[string]cachedBuildResult),
+		dhashByAccount:    make(map[int64][]dhashCacheEntry),
 		inflight:          make(map[string]*inflightExtraction),
 	}
 }
@@ -173,6 +207,19 @@ func (s *Service) evictExpired(now time.Time) {
 			delete(s.cache, k)
 		}
 	}
+	for accID, entries := range s.dhashByAccount {
+		kept := entries[:0]
+		for _, e := range entries {
+			if now.Before(e.expiresAt) {
+				kept = append(kept, e)
+			}
+		}
+		if len(kept) == 0 {
+			delete(s.dhashByAccount, accID)
+		} else {
+			s.dhashByAccount[accID] = kept
+		}
+	}
 	s.dedupMu.Unlock()
 }
 
@@ -218,7 +265,11 @@ func (s *Service) workerLoop(ctx context.Context) {
 			s.cancelsMu.Unlock()
 
 			started := time.Now()
-			result, err := s.safeRun(jobCtx, task.imageBytes)
+			opts := task.opts
+			if opts.AccountID == 0 {
+				opts.AccountID = task.userID
+			}
+			result, err := s.safeRunWithOptions(jobCtx, task.imageBytes, opts)
 			elapsed := time.Since(started).Milliseconds()
 			cancel()
 
@@ -273,6 +324,12 @@ func (s *Service) workerLoop(ctx context.Context) {
 // EnqueueAsync performs fast pre-validation, registers an AsyncJobRecord, and pushes the task
 // to the background worker queue so the HTTP handler can immediately return 202 Accepted.
 func (s *Service) EnqueueAsync(userID int64, imageBytes []byte, requestID string) (*entities.AsyncJobRecord, error) {
+	return s.EnqueueAsyncWithOptions(userID, imageBytes, requestID, ExtractOptions{AccountID: userID})
+}
+
+// EnqueueAsyncWithOptions performs fast pre-validation, checks the O(1) dual-key cache first
+// (skipping preprocessing & Gemini on hit), and otherwise enqueues to the background worker pool.
+func (s *Service) EnqueueAsyncWithOptions(userID int64, imageBytes []byte, requestID string, opts ExtractOptions) (*entities.AsyncJobRecord, error) {
 	if len(imageBytes) == 0 {
 		return nil, NewPipelineError(ErrCodeInvalidParams, "Thiếu file ảnh trong request")
 	}
@@ -283,7 +340,12 @@ func (s *Service) EnqueueAsync(userID int64, imageBytes []byte, requestID string
 	if _, _, err := ValidateImageMagicBytes(imageBytes); err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
+	if opts.AccountID == 0 {
+		opts.AccountID = userID
+	}
+
+	started := time.Now()
+	now := started.UTC()
 	s.jobsMu.Lock()
 	if requestID == "" {
 		requestID = generateRequestID()
@@ -301,12 +363,37 @@ func (s *Service) EnqueueAsync(userID int64, imageBytes []byte, requestID string
 	s.jobs[requestID] = rec
 	s.jobsMu.Unlock()
 
+	// Fast-path O(1) Dual-Key cache hit: skip preprocessing, queue, and Gemini completely (< 15ms)
+	if !opts.ForceRescan {
+		if cached, hitLabel := s.lookupDualKeyCache(imageBytes, opts, time.Now()); cached != nil {
+			elapsed := time.Since(started).Milliseconds()
+			completedAt := time.Now().UTC()
+			s.jobsMu.Lock()
+			rec.Status = enum.JobStatusCompleted
+			rec.Result = cached
+			rec.ErrorCode = int(ErrCodeOK)
+			rec.ElapsedMs = elapsed
+			rec.UpdatedAt = completedAt
+			rec.CompletedAt = &completedAt
+			copyRec := *rec
+			s.jobsMu.Unlock()
+
+			log.Printf("[cccd.pipeline] async fast-path cache hit (%s) rid=%s elapsed_ms=%d", hitLabel, requestID, elapsed)
+			if s.hub != nil && userID > 0 {
+				wsPayload := ToIdCardResponseDTO(cached, requestID, elapsed)
+				s.hub.SendToUser(userID, ws.EventCCCDExtracted, wsPayload)
+			}
+			return &copyRec, nil
+		}
+	}
+
 	imgCopy := append([]byte(nil), imageBytes...)
 	select {
 	case s.jobQueue <- asyncTask{
 		userID:     userID,
 		requestID:  requestID,
 		imageBytes: imgCopy,
+		opts:       opts,
 	}:
 		return rec, nil
 	default:
@@ -345,6 +432,11 @@ func (s *Service) GetJob(requestID string, userID int64) (*entities.AsyncJobReco
 // Process executes the full ID card extraction and cross-validation pipeline synchronously.
 // Never logs PII (ID numbers, names, birth dates, or addresses).
 func (s *Service) Process(ctx context.Context, imageBytes []byte, requestID string) *response.IdCardResponseDTO {
+	return s.ProcessWithOptions(ctx, imageBytes, requestID, ExtractOptions{})
+}
+
+// ProcessWithOptions executes synchronous extraction honoring X-Source-Image-Hash and X-Force-Rescan.
+func (s *Service) ProcessWithOptions(ctx context.Context, imageBytes []byte, requestID string, opts ExtractOptions) *response.IdCardResponseDTO {
 	if requestID == "" {
 		requestID = generateRequestID()
 	}
@@ -358,7 +450,7 @@ func (s *Service) Process(ctx context.Context, imageBytes []byte, requestID stri
 	}
 	defer func() { <-s.sem }()
 
-	result, err := s.safeRun(ctx, imageBytes)
+	result, err := s.safeRunWithOptions(ctx, imageBytes, opts)
 	elapsed := time.Since(started).Milliseconds()
 
 	if err != nil {
@@ -386,7 +478,7 @@ func (s *Service) activeModelName() string {
 	return NormalizeGeminiModelName(s.cfg.GeminiModel)
 }
 
-func (s *Service) safeRun(ctx context.Context, imageBytes []byte) (res *entities.BuildResult, err error) {
+func (s *Service) safeRunWithOptions(ctx context.Context, imageBytes []byte, opts ExtractOptions) (res *entities.BuildResult, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[cccd.pipeline] recovered panic during extraction: %v", r)
@@ -394,52 +486,138 @@ func (s *Service) safeRun(ctx context.Context, imageBytes []byte) (res *entities
 			err = NewPipelineError(ErrCodeInternal, "Lỗi hệ thống")
 		}
 	}()
-	return s.run(ctx, imageBytes)
+	return s.runWithOptions(ctx, imageBytes, opts)
 }
 
-func (s *Service) run(ctx context.Context, imageBytes []byte) (*entities.BuildResult, error) {
-	prepared, err := PrepareImage(imageBytes, s.cfg)
-	if err != nil {
-		return nil, err
+func (s *Service) lookupDualKeyCache(imageBytes []byte, opts ExtractOptions, now time.Time) (*entities.BuildResult, string) {
+	modelName := s.activeModelName()
+	s.dedupMu.Lock()
+	defer s.dedupMu.Unlock()
+
+	croppedKey := ComputeCacheKey(imageBytes, modelName, s.promptVersionHash, s.cfg.SecondPassOnConflict)
+	if cached, ok := s.cache[croppedKey]; ok {
+		if now.Before(cached.expiresAt) {
+			return cached.result, "cropped_sha256"
+		}
+		delete(s.cache, croppedKey)
 	}
+
+	if opts.SourceImageHash != "" {
+		sourceKey := ComputeSourceCacheKey(opts.SourceImageHash, opts.AccountID, modelName, s.promptVersionHash)
+		if cached, ok := s.cache[sourceKey]; ok {
+			if now.Before(cached.expiresAt) {
+				// Populate croppedKey too for subsequent exact-byte hits
+				s.cache[croppedKey] = cached
+				return cached.result, "source_sha256"
+			}
+			delete(s.cache, sourceKey)
+		}
+	}
+	return nil, ""
+}
+
+func (s *Service) lookupDHashCache(accountID int64, dHash uint64, now time.Time) *entities.BuildResult {
+	s.dedupMu.Lock()
+	defer s.dedupMu.Unlock()
+
+	entries := s.dhashByAccount[accountID]
+	if len(entries) == 0 {
+		return nil
+	}
+	for _, entry := range entries {
+		if now.After(entry.expiresAt) {
+			continue
+		}
+		if HammingDistance64(dHash, entry.dHash) <= MaxDHashHammingDistance {
+			return entry.result
+		}
+	}
+	return nil
+}
+
+func (s *Service) runWithOptions(ctx context.Context, imageBytes []byte, opts ExtractOptions) (*entities.BuildResult, error) {
 	if s.extractor == nil {
 		return nil, NewPipelineError(ErrCodeExtractionFailed, "Dịch vụ đọc giấy tờ chưa được cấu hình")
 	}
 
 	now := time.Now()
-	s.dedupMu.Lock()
-	cacheKey := ComputeCacheKey(imageBytes, s.activeModelName(), s.promptVersionHash, s.cfg.SecondPassOnConflict)
+	modelName := s.activeModelName()
 
-	// O(1) lazy expiration check on the requested key (no full-map loop on hot path)
-	if cached, ok := s.cache[cacheKey]; ok {
-		if now.Before(cached.expiresAt) {
+	// 1. O(1) Dual-Key cache lookup BEFORE image preprocessing & Gemini API (unless ForceRescan)
+	if !opts.ForceRescan {
+		if cached, hitLabel := s.lookupDualKeyCache(imageBytes, opts, now); cached != nil {
+			log.Printf("[cccd.pipeline] cache hit (%s) - skipped preprocessing and Gemini API", hitLabel)
+			return cached, nil
+		}
+	}
+
+	// 2. Decode & preprocess image (max edge 1280px)
+	prepared, err := PrepareImage(imageBytes, s.cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// 3. Perceptual 64-bit dHash fallback (Hamming distance <= 4 within same account_id)
+	dHash, hasDHash := ComputeDHashFromBytes(prepared.Data)
+	if !opts.ForceRescan && hasDHash {
+		if cached := s.lookupDHashCache(opts.AccountID, dHash, time.Now()); cached != nil {
+			log.Printf("[cccd.pipeline] perceptual dHash cache hit (hamming<=%d) - saved Gemini API tokens", MaxDHashHammingDistance)
+			return cached, nil
+		}
+	}
+
+	s.dedupMu.Lock()
+	croppedKey := ComputeCacheKey(imageBytes, modelName, s.promptVersionHash, s.cfg.SecondPassOnConflict)
+	sourceKey := ""
+	if opts.SourceImageHash != "" {
+		sourceKey = ComputeSourceCacheKey(opts.SourceImageHash, opts.AccountID, modelName, s.promptVersionHash)
+	}
+
+	if !opts.ForceRescan {
+		if flight, ok := s.inflight[croppedKey]; ok {
 			s.dedupMu.Unlock()
-			log.Printf("[cccd.pipeline] cache hit (sha256=%s) - saved Gemini API tokens", cacheKey[:12])
-			return cached.result, nil
-		}
-		delete(s.cache, cacheKey)
-	}
-	if flight, ok := s.inflight[cacheKey]; ok {
-		s.dedupMu.Unlock()
-		log.Printf("[cccd.pipeline] joining in-flight extraction (sha256=%s) - saved duplicate Gemini API call", cacheKey[:12])
-		select {
-		case <-ctx.Done():
-			return nil, NewPipelineError(ErrCodeExtractionTimeout, "Không kết nối được dịch vụ đọc giấy tờ", ctx.Err())
-		case <-flight.done:
-			return flight.result, flight.err
+			log.Printf("[cccd.pipeline] joining in-flight extraction (sha256=%s) - saved duplicate Gemini API call", croppedKey[:12])
+			select {
+			case <-ctx.Done():
+				return nil, NewPipelineError(ErrCodeExtractionTimeout, "Không kết nối được dịch vụ đọc giấy tờ", ctx.Err())
+			case <-flight.done:
+				return flight.result, flight.err
+			}
 		}
 	}
+
 	flight := &inflightExtraction{done: make(chan struct{})}
-	s.inflight[cacheKey] = flight
+	if !opts.ForceRescan {
+		s.inflight[croppedKey] = flight
+	}
 	s.dedupMu.Unlock()
 
 	defer func() {
 		s.dedupMu.Lock()
-		delete(s.inflight, cacheKey)
+		if !opts.ForceRescan {
+			delete(s.inflight, croppedKey)
+		}
 		if flight.err == nil && flight.result != nil {
-			s.cache[cacheKey] = cachedBuildResult{
+			expiresAt := time.Now().Add(defaultCacheTTL)
+			entry := cachedBuildResult{
 				result:    flight.result,
-				expiresAt: time.Now().Add(defaultCacheTTL),
+				expiresAt: expiresAt,
+			}
+			s.cache[croppedKey] = entry
+			if sourceKey != "" {
+				s.cache[sourceKey] = entry
+			}
+			if hasDHash {
+				existing := s.dhashByAccount[opts.AccountID]
+				existing = append(existing, dhashCacheEntry{
+					dHash:     dHash,
+					result:    flight.result,
+					expiresAt: expiresAt,
+				})
+				if len(existing) > 16 {
+					existing = existing[len(existing)-16:]
+				}
+				s.dhashByAccount[opts.AccountID] = existing
 			}
 		}
 		close(flight.done)
