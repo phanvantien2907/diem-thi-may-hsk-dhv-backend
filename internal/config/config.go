@@ -55,11 +55,14 @@ type Config struct {
 	GoogleCloudCredentialsPath string
 
 	// Gemini AI / CCCD OCR Service
-	GeminiAPIKey       string
-	GeminiModel        string
-	GeminiTimeoutSec   float64
-	CCCDMaxConcurrency int
-	WSDisconnectGrace  time.Duration
+	GeminiAPIKey           string
+	GeminiModel            string
+	GeminiTimeoutSec       float64
+	GeminiQuotaCooldownSec float64
+	GeminiFallbackModels   []string
+	CCCDVisionFallback     bool
+	CCCDMaxConcurrency     int
+	WSDisconnectGrace      time.Duration
 }
 
 // Load reads configuration from the .env file and environment variables.
@@ -93,6 +96,18 @@ func Load() (*Config, error) {
 	cfg.GeminiTimeoutSec, _ = strconv.ParseFloat(getEnv("GEMINI_TIMEOUT_S", "45"), 64)
 	if cfg.GeminiTimeoutSec <= 0 {
 		cfg.GeminiTimeoutSec = 45.0
+	}
+	cfg.GeminiQuotaCooldownSec, _ = strconv.ParseFloat(getEnv("GEMINI_QUOTA_COOLDOWN_S", "60"), 64)
+	if cfg.GeminiQuotaCooldownSec <= 0 {
+		cfg.GeminiQuotaCooldownSec = 60.0
+	}
+	cfg.CCCDVisionFallback = getEnv("CCCD_VISION_FALLBACK", "true") != "false"
+	if raw := strings.TrimSpace(getEnv("GEMINI_FALLBACK_MODELS", "")); raw != "" {
+		for _, m := range strings.Split(raw, ",") {
+			if trimmed := strings.TrimSpace(m); trimmed != "" {
+				cfg.GeminiFallbackModels = append(cfg.GeminiFallbackModels, trimmed)
+			}
+		}
 	}
 	cfg.CCCDMaxConcurrency, _ = strconv.Atoi(getEnv("CCCD_MAX_CONCURRENCY", "4"))
 	if cfg.CCCDMaxConcurrency <= 0 {

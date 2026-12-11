@@ -17,6 +17,7 @@ const (
 	ErrCodeExtractionFailed    ErrorCode = 20 // lỗi từ nhà cung cấp LLM
 	ErrCodeExtractionTimeout   ErrorCode = 21 // quá thời gian chờ LLM
 	ErrCodeExtractionBadOutput ErrorCode = 22 // LLM trả JSON sai cấu trúc
+	ErrCodeQuotaExhausted      ErrorCode = 23 // nhà cung cấp LLM hết hạn mức (429 quota)
 	ErrCodeInternal            ErrorCode = 99 // lỗi hệ thống
 )
 

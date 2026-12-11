@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -421,6 +423,7 @@ func TestGeminiExtractor_FallbackOn404ToWorkingModel(t *testing.T) {
 	cfg := cccd.DefaultConfig()
 	cfg.GeminiAPIKey = "test-api-key"
 	cfg.GeminiModel = "models/non-existent-model"
+	cfg.GeminiFallbackModels = []string{"gemini-3-flash-preview"}
 	cfg.GeminiMaxRetries = 1
 
 	ext, err := cccd.NewGeminiExtractor(cfg)
@@ -870,14 +873,18 @@ func TestService_H08_EnqueueAsyncQueueFullDoesNotLeakJobRecord(t *testing.T) {
 	svc, _ := makeService(testConfig(), rawCCCDFront())
 	imgBytes := makeJPEGBytes(t, 300, 200)
 
+	// Mỗi job phải là một ảnh KHÁC nhau (byte đuôi khác nhau) để không bị dedupe
+	// theo in-flight key — mục tiêu của test là kiểm tra hàng đợi đầy.
 	for i := 0; i < 128; i++ {
-		if _, err := svc.EnqueueAsync(777, imgBytes, ""); err != nil {
+		img := append(append([]byte(nil), imgBytes...), byte(i))
+		if _, err := svc.EnqueueAsync(777, img, fmt.Sprintf("queue-%d", i)); err != nil {
 			t.Fatalf("enqueue %d failed unexpectedly: %v", i, err)
 		}
 	}
 
 	// 129th enqueue must fail because queue is full
-	_, err := svc.EnqueueAsync(777, imgBytes, "overflow-req-id")
+	overflowImg := append(append([]byte(nil), imgBytes...), byte(255))
+	_, err := svc.EnqueueAsync(777, overflowImg, "overflow-req-id")
 	if err == nil {
 		t.Fatal("expected 129th EnqueueAsync to fail when queue is full")
 	}
@@ -1157,5 +1164,344 @@ func TestPipeline_PhotoWithoutSourceHashKeepsCornerError(t *testing.T) {
 	}
 	if len(ex.calls) != 1 {
 		t.Fatalf("expected no padded retry without SourceImageHash, got %d calls", len(ex.calls))
+	}
+}
+
+// TestGeminiExtractor_TimeoutFailsFastWithoutRetry: khi Gemini quá chậm, extractor phải trả
+// ngay mã timeout (21) sau 1 lần gọi — không retry/đổi model để tránh thí sinh chờ 60s.
+func TestGeminiExtractor_TimeoutFailsFastWithoutRetry(t *testing.T) {
+	var calls int32
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		time.Sleep(300 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"{}"}]}}]}`))
+	}))
+	defer srv.Close()
+
+	cfg := testConfig()
+	cfg.GeminiMaxRetries = 3
+	cfg.GeminiTimeoutSec = 0.05 // 50ms < 300ms server latency
+	ext, err := cccd.NewGeminiExtractor(cfg)
+	if err != nil {
+		t.Fatalf("NewGeminiExtractor: %v", err)
+	}
+	ext.SetBaseURL(srv.URL)
+	ext.SetHTTPClient(&http.Client{Timeout: 50 * time.Millisecond})
+
+	_, err = ext.Extract(context.Background(), entities.PreparedImage{
+		Data:   []byte("jpeg-bytes"),
+		Mime:   "image/jpeg",
+		Width:  100,
+		Height: 100,
+	}, nil)
+	if err == nil {
+		t.Fatal("expected timeout error")
+	}
+	var pErr *cccd.PipelineError
+	if !errors.As(err, &pErr) || pErr.Code != cccd.ErrCodeExtractionTimeout {
+		t.Fatalf("expected ErrCodeExtractionTimeout, got %T %v", err, err)
+	}
+
+	mu.Lock()
+	got := calls
+	mu.Unlock()
+	if got != 1 {
+		t.Fatalf("expected exactly 1 Gemini call (fail fast), got %d", got)
+	}
+}
+
+// deadlineExtractor luôn trả context.DeadlineExceeded để kiểm chứng pipeline map đúng mã 21.
+type deadlineExtractor struct{}
+
+func (deadlineExtractor) Extract(context.Context, entities.PreparedImage, []string) (entities.RawExtraction, error) {
+	return entities.RawExtraction{}, context.DeadlineExceeded
+}
+
+// TestPipeline_DeadlineExceededMapsToTimeoutCode: hết thời gian gọi AI không còn bị báo
+// "Lỗi hệ thống" (errorCode 99) mà trả 21 + thông điệp thân thiện để FE hiển thị thử lại.
+func TestPipeline_DeadlineExceededMapsToTimeoutCode(t *testing.T) {
+	svc := cccd.NewService(deadlineExtractor{}, testConfig(), func() time.Time { return testToday })
+	resp := svc.Process(context.Background(), makeJPEGBytes(t, 900, 600), "")
+	if resp.ErrorCode != int(cccd.ErrCodeExtractionTimeout) {
+		t.Fatalf("expected ErrCodeExtractionTimeout, got %d (%s)", resp.ErrorCode, resp.ErrorMessage)
+	}
+	if !strings.Contains(resp.ErrorMessage, "quá lâu") {
+		t.Fatalf("expected friendly timeout message, got %q", resp.ErrorMessage)
+	}
+}
+
+// TestGeminiExtractor_QuotaExhaustedFailsFastWithCooldown: khi Google trả 429 hết quota,
+// extractor không retry, bật cooldown và các lần quét sau trả lỗi ngay (không gọi API).
+func TestGeminiExtractor_QuotaExhaustedFailsFastWithCooldown(t *testing.T) {
+	var calls int32
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}`))
+	}))
+	defer srv.Close()
+
+	cfg := testConfig()
+	cfg.GeminiModel = "model-a"
+	cfg.GeminiFallbackModels = []string{"model-b"}
+	cfg.GeminiMaxRetries = 3
+	cfg.GeminiQuotaCooldownSec = 60
+	ext, err := cccd.NewGeminiExtractor(cfg)
+	if err != nil {
+		t.Fatalf("NewGeminiExtractor: %v", err)
+	}
+	ext.SetBaseURL(srv.URL)
+
+	prepared := entities.PreparedImage{Data: []byte("jpeg-bytes"), Mime: "image/jpeg", Width: 100, Height: 100}
+
+	_, err = ext.Extract(context.Background(), prepared, nil)
+	var pErr *cccd.PipelineError
+	if !errors.As(err, &pErr) || pErr.Code != cccd.ErrCodeQuotaExhausted {
+		t.Fatalf("expected ErrCodeQuotaExhausted, got %T %v", err, err)
+	}
+	if !strings.Contains(pErr.Message, "hạn mức") {
+		t.Fatalf("expected a Vietnamese quota message, got %q", pErr.Message)
+	}
+
+	mu.Lock()
+	firstCalls := calls
+	mu.Unlock()
+	// Xoay vòng: thử cả model-a và model-b trước khi kết luận hết quota.
+	if firstCalls != 2 {
+		t.Fatalf("expected 2 Gemini calls (rotate over 2 models), got %d", firstCalls)
+	}
+
+	// Lần thứ 2: cooldown đang bật -> fail fast, không gọi HTTP.
+	_, err = ext.Extract(context.Background(), prepared, nil)
+	if !errors.As(err, &pErr) || pErr.Code != cccd.ErrCodeQuotaExhausted {
+		t.Fatalf("expected ErrCodeQuotaExhausted on second call, got %v", err)
+	}
+	mu.Lock()
+	secondCalls := calls
+	mu.Unlock()
+	if secondCalls != 2 {
+		t.Fatalf("expected no additional Gemini call during cooldown, got %d total", secondCalls)
+	}
+}
+
+// TestEnqueueDedupesIdenticalInFlightImages: 2 lần upload cùng một ảnh trong lúc job đầu đang
+// chạy phải trả về CÙNG task_id (không tạo job thứ 2), tránh polling trùng + gọi Gemini trùng.
+func TestEnqueueDedupesIdenticalInFlightImages(t *testing.T) {
+	svc := cccd.NewService(&blockingExtractor{
+		started:   make(chan struct{}, 1),
+		cancelled: make(chan error, 1),
+	}, testConfig(), func() time.Time { return testToday })
+
+	img := makeJPEGBytes(t, 600, 400)
+
+	first, err := svc.EnqueueAsync(42, img, "rid-first")
+	if err != nil {
+		t.Fatalf("first enqueue: %v", err)
+	}
+	second, err := svc.EnqueueAsync(42, img, "rid-second")
+	if err != nil {
+		t.Fatalf("second enqueue: %v", err)
+	}
+	if second.RequestID != first.RequestID {
+		t.Fatalf("expected the same in-flight task id %q, got %q", first.RequestID, second.RequestID)
+	}
+
+	// Người dùng khác thì không được dùng chung job.
+	third, err := svc.EnqueueAsync(43, img, "rid-third")
+	if err != nil {
+		t.Fatalf("third enqueue: %v", err)
+	}
+	if third.RequestID == first.RequestID {
+		t.Fatalf("different users must not share an in-flight job")
+	}
+}
+
+// TestGeminiExtractor_PerMinuteRateLimitUsesShortCooldown: 429 PerMinute (rate limit tạm thời)
+// chỉ tạm dừng ngắn (theo retryDelay) và trả lỗi mã 23 kèm số giây cụ thể.
+func TestGeminiExtractor_PerMinuteRateLimitUsesShortCooldown(t *testing.T) {
+	var calls int32
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel"}]},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"2s"}]}}`))
+	}))
+	defer srv.Close()
+
+	cfg := testConfig()
+	cfg.GeminiModel = "model-a"
+	cfg.GeminiFallbackModels = []string{"model-b"}
+	cfg.GeminiMaxRetries = 3
+	cfg.GeminiQuotaCooldownSec = 60
+	ext, err := cccd.NewGeminiExtractor(cfg)
+	if err != nil {
+		t.Fatalf("NewGeminiExtractor: %v", err)
+	}
+	ext.SetBaseURL(srv.URL)
+
+	prepared := entities.PreparedImage{Data: []byte("jpeg-bytes"), Mime: "image/jpeg", Width: 100, Height: 100}
+	_, err = ext.Extract(context.Background(), prepared, nil)
+	var pErr *cccd.PipelineError
+	if !errors.As(err, &pErr) || pErr.Code != cccd.ErrCodeQuotaExhausted {
+		t.Fatalf("expected ErrCodeQuotaExhausted, got %T %v", err, err)
+	}
+	if !strings.Contains(pErr.Message, "giây") {
+		t.Fatalf("expected a short-wait message in seconds, got %q", pErr.Message)
+	}
+
+	mu.Lock()
+	firstCalls := calls
+	mu.Unlock()
+	if firstCalls != 2 {
+		t.Fatalf("expected 2 Gemini calls (rotate over 2 models), got %d", firstCalls)
+	}
+
+	// Cooldown 2s đang bật -> lần 2 phải fail fast, không gọi HTTP.
+	_, err = ext.Extract(context.Background(), prepared, nil)
+	if !errors.As(err, &pErr) || pErr.Code != cccd.ErrCodeQuotaExhausted {
+		t.Fatalf("expected quota error during cooldown, got %v", err)
+	}
+	mu.Lock()
+	secondCalls := calls
+	mu.Unlock()
+	if secondCalls != 2 {
+		t.Fatalf("expected no additional HTTP call during cooldown, got %d", secondCalls)
+	}
+}
+
+// TestGeminiExtractor_RotatesToNextModelOnQuota: khi model chính hết quota (429), extractor
+// xoay sang model kế tiếp và thành công; các lần sau bỏ qua model đã bị khoá.
+func TestGeminiExtractor_RotatesToNextModelOnQuota(t *testing.T) {
+	var mu sync.Mutex
+	var requestedPaths []string
+
+	mockClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			requestedPaths = append(requestedPaths, r.URL.Path)
+			mu.Unlock()
+
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.Path, "/model-a:") {
+				rec.WriteHeader(http.StatusTooManyRequests)
+				_, _ = rec.WriteString(`{"error":{"code":429,"message":"You exceeded your current quota, please check your plan and billing details.","status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}`)
+				return rec.Result(), nil
+			}
+
+			rec.WriteHeader(http.StatusOK)
+			_, _ = rec.WriteString(`{"candidates":[{"content":{"parts":[{"text":"~~~json\n{\"is_id_card\":true,\"all_corners_visible\":true,\"side\":\"front\",\"id\":\"040203000001\",\"name\":\"NGUYỄN VĂN A\",\"dob\":\"29/07/2003\",\"sex\":\"Nam\"}\n~~~"}]}}]}`)
+			return rec.Result(), nil
+		}),
+	}
+
+	cfg := testConfig()
+	cfg.GeminiModel = "model-a"
+	cfg.GeminiFallbackModels = []string{"model-b"}
+	cfg.GeminiQuotaCooldownSec = 60
+
+	ext, err := cccd.NewGeminiExtractor(cfg)
+	if err != nil {
+		t.Fatalf("NewGeminiExtractor: %v", err)
+	}
+	ext.SetBaseURL("https://generativelanguage.googleapis.com/v1beta/models")
+	ext.SetHTTPClient(mockClient)
+
+	prepared := entities.PreparedImage{Data: []byte("jpeg-bytes"), Mime: "image/jpeg", Width: 100, Height: 100}
+	if _, err := ext.Extract(context.Background(), prepared, nil); err != nil {
+		t.Fatalf("expected rotation to model-b to succeed, got %v", err)
+	}
+
+	mu.Lock()
+	firstRun := append([]string(nil), requestedPaths...)
+	mu.Unlock()
+	if len(firstRun) != 2 || !strings.Contains(firstRun[0], "model-a") || !strings.Contains(firstRun[1], "model-b") {
+		t.Fatalf("expected [model-a, model-b], got %v", firstRun)
+	}
+	if ext.ModelName() != "model-b" {
+		t.Fatalf("expected active model to switch to model-b, got %s", ext.ModelName())
+	}
+
+	// Lần 2: model-a đang bị khoá -> chỉ gọi model-b.
+	if _, err := ext.Extract(context.Background(), prepared, nil); err != nil {
+		t.Fatalf("second extraction failed: %v", err)
+	}
+	mu.Lock()
+	secondRun := append([]string(nil), requestedPaths[len(firstRun):]...)
+	mu.Unlock()
+	if len(secondRun) != 1 || !strings.Contains(secondRun[0], "model-b") {
+		t.Fatalf("expected only model-b on second run, got %v", secondRun)
+	}
+}
+
+// TestGeminiExtractor_RotatesOn503Unavailable: model chính trả 503 UNAVAILABLE (quá tải)
+// phải được xoay sang model kế ngay, không retry 15-20 giây rồi báo lỗi cho thí sinh.
+func TestGeminiExtractor_RotatesOn503Unavailable(t *testing.T) {
+	var mu sync.Mutex
+	var requestedPaths []string
+
+	mockClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			requestedPaths = append(requestedPaths, r.URL.Path)
+			mu.Unlock()
+
+			rec := httptest.NewRecorder()
+			rec.Header().Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.Path, "/model-a:") {
+				rec.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = rec.WriteString(`{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}`)
+				return rec.Result(), nil
+			}
+			rec.WriteHeader(http.StatusOK)
+			_, _ = rec.WriteString(`{"candidates":[{"content":{"parts":[{"text":"~~~json\n{\"is_id_card\":true,\"all_corners_visible\":true,\"side\":\"front\",\"id\":\"040203000001\",\"name\":\"NGUYỄN VĂN A\",\"dob\":\"29/07/2003\",\"sex\":\"Nam\"}\n~~~"}]}}]}`)
+			return rec.Result(), nil
+		}),
+	}
+
+	cfg := testConfig()
+	cfg.GeminiModel = "model-a"
+	cfg.GeminiFallbackModels = []string{"model-b"}
+	cfg.GeminiMaxRetries = 2
+
+	ext, err := cccd.NewGeminiExtractor(cfg)
+	if err != nil {
+		t.Fatalf("NewGeminiExtractor: %v", err)
+	}
+	ext.SetBaseURL("https://generativelanguage.googleapis.com/v1beta/models")
+	ext.SetHTTPClient(mockClient)
+
+	prepared := entities.PreparedImage{Data: []byte("jpeg-bytes"), Mime: "image/jpeg", Width: 100, Height: 100}
+	if _, err := ext.Extract(context.Background(), prepared, nil); err != nil {
+		t.Fatalf("expected rotation to model-b on 503, got %v", err)
+	}
+
+	mu.Lock()
+	firstRun := append([]string(nil), requestedPaths...)
+	mu.Unlock()
+	if len(firstRun) != 2 || !strings.Contains(firstRun[0], "model-a") || !strings.Contains(firstRun[1], "model-b") {
+		t.Fatalf("expected [model-a, model-b] (no retry storm), got %v", firstRun)
+	}
+
+	// model-a bị tạm khoá -> lần sau chỉ gọi model-b.
+	if _, err := ext.Extract(context.Background(), prepared, nil); err != nil {
+		t.Fatalf("second extraction failed: %v", err)
+	}
+	mu.Lock()
+	secondRun := append([]string(nil), requestedPaths[len(firstRun):]...)
+	mu.Unlock()
+	if len(secondRun) != 1 || !strings.Contains(secondRun[0], "model-b") {
+		t.Fatalf("expected only model-b on second run, got %v", secondRun)
 	}
 }

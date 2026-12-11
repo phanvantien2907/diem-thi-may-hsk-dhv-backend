@@ -3,10 +3,56 @@
 > **Base URL:** `http://<host>:<port>/api/v1`
 > **Content-Type:** `application/json`
 > **Ngôn ngữ lỗi:** Tiếng Việt (tất cả thông báo lỗi trả về bằng Tiếng Việt)
-> **Phiên bản:** v1.2.19
+> **Phiên bản:** v1.2.25
 > **Cập nhật lần cuối:** 2026-12-10
 
 ## Changelog
+
+### v1.2.25 (2026-12-10)
+- 🛟 **Fallback sang Google Cloud Vision OCR khi Gemini lỗi (hết quota/503/timeout)**:
+  - Thêm `FallbackExtractor`: gọi Gemini trước; nếu Gemini lỗi vì bất kỳ lý do gì (429 quota, 503 UNAVAILABLE, timeout, output sai) thì **tự động OCR bằng Google Cloud Vision** (`DOCUMENT_TEXT_DETECTION`) với credentials sẵn có trong `GOOGLE_CLOUD_CREDENTIALS_PATH`.
+  - Text OCR được parse thành đúng schema `RawExtraction` (số CCCD 9/12 số, họ tên, ngày sinh, giới tính, quốc tịch, dân tộc, tôn giáo, nơi cư trú, nơi khai sinh, ngày cấp, ngày hết hạn) nên toàn bộ pipeline đánh giá/normalize phía sau giữ nguyên.
+  - Mặc định **không xoay vòng model Gemini** nữa (`GEMINI_FALLBACK_MODELS` để trống). Bật/tắt fallback bằng `CCCD_VISION_FALLBACK` (mặc định `true`).
+  - Vision là dịch vụ khác (không tốn quota Gemini), chạy được cả khi Gemini đã cạn hạn mức ngày hoặc Google đang quá tải.
+  - Log: `primary extraction failed (...); falling back to Google Cloud Vision OCR` → `Cloud Vision OCR fallback succeeded`.
+
+### v1.2.24 (2026-12-10)
+- 🌩️ **Xoay model ngay khi Gemini trả 5xx (503 UNAVAILABLE — model quá tải)**:
+  - `503`/`500`/`502`/`504` trước đây retry trên **cùng model** (~15–20 giây) rồi trả mã 20 *"Dịch vụ đọc giấy tờ đang lỗi hoặc quá tải"*. Nay backend **tạm khoá model đó `GEMINI_QUOTA_COOLDOWN_S` (60s)** và **xoay ngay** sang model kế tiếp — không còn retry storm và không bắt thí sinh chờ.
+  - Nếu tất cả model đều 5xx → trả mã 20 với thông điệp *"Các model đọc giấy tờ đang quá tải, vui lòng thử lại sau ít phút"*.
+  - Hết số lần retry trên một model (các lỗi retryable khác) cũng tự động xoay model thay vì dừng.
+
+### v1.2.23 (2026-12-10)
+- 🔄 **Xoay vòng (rotation) nhiều model Gemini khi hết quota / rate limit / lỗi**:
+  - Google AI Studio tính quota **theo từng model** (RPM/TPM/RPD riêng). Backend giờ xoay sang model kế tiếp thay vì chặn toàn bộ thí sinh.
+  - Thứ tự xoay: `GEMINI_MODEL` → `GEMINI_FALLBACK_MODELS` (mặc định: `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite-preview`, `gemini-flash-lite-latest`, `gemini-2.5-flash-lite`, `gemini-2.5-flash`, `gemini-2.0-flash`). Các model **flash-lite** có RPD cao hơn (vd 500/ngày) nên được ưu tiên.
+  - `429` quota **ngày** → khoá model đó tới **nửa đêm giờ Thái Bình Dương** (thời điểm Google reset) → xoay model kế.
+  - `429` **rate limit theo phút** → khoá model đó `retryDelay` hoặc `GEMINI_QUOTA_COOLDOWN_S` (mặc định 60s) → xoay model kế ngay.
+  - `404/400` (model không tồn tại/không hỗ trợ) → bỏ qua model đó; `5xx` → retry rồi xoay model.
+  - `timeout` → chỉ xoay model nếu còn ≥ 25 giây ngân sách, ngược lại trả mã 21 ngay.
+  - Khi **tất cả** model đều đang bị khoá → trả mã **23** kèm thông điệp hướng dẫn nhập tay.
+
+### v1.2.22 (2026-12-10)
+- 🧭 **Phân biệt hạn mức NGÀY vs rate-limit THEO PHÚT của Gemini (429)**:
+  - `429` có `quotaId` chứa `PerDay` (hoặc message "per day") → cooldown **tới nửa đêm giờ Thái Bình Dương** (thời điểm Google reset quota ngày); thông điệp: *"Hệ thống đã dùng hết hạn mức đọc giấy tờ của AI. Vui lòng nhập thông tin thủ công hoặc thử lại sau khi hạn mức được làm mới."* (không còn hứa "chờ 5 phút").
+  - `429` có `quotaId` chứa `PerMinute` → cooldown ngắn bằng `retryDelay` Google trả về (tối đa `GEMINI_QUOTA_COOLDOWN_S`, mặc định **60s**) và thông điệp *"…thử lại sau khoảng X giây"*.
+  - Parser đọc đúng `details[].violations[].quotaId` (Google lồng quotaId trong violations) thay vì chỉ đọc ở cấp details.
+  - Đổi mặc định `GEMINI_QUOTA_COOLDOWN_S` từ `300` → `60`.
+  - Gộp trùng ở tầng enqueue: upload cùng một ảnh khi job đang chạy trả về **cùng `task_id`** (không tạo job thứ 2, không polling trùng, không gọi Gemini trùng); log `joining in-flight extraction` chỉ ghi 1 lần/lượt.
+
+### v1.2.21 (2026-12-10)
+- 🚦 **Xử lý Gemini 429 (hết quota / vượt hạn mức) đúng cách**:
+  - Thêm mã lỗi **`23` = `ErrCodeQuotaExhausted`** với thông điệp *"Hệ thống đã dùng hết hạn mức đọc giấy tờ của AI. Vui lòng thử lại sau ít phút hoặc nhập thông tin thủ công."*
+  - Khi Google trả `429 RESOURCE_EXHAUSTED` với quota **theo ngày** (`quotaId` chứa `PerDay` hoặc message "exceeded your current quota"), extractor **không retry**, bật **cooldown** (`GEMINI_QUOTA_COOLDOWN_S`, mặc định `300` giây) và các lần quét tiếp theo trả mã 23 ngay lập tức (không gọi API, không bắt thí sinh chờ).
+  - Với `429` dạng **rate limit tạm thời** (PerMinute), nếu Google gửi `retryDelay ≤ 10s` thì chờ đúng khoảng đó rồi để vòng retry xử lý; quá 10s → trả lỗi 20 như trước.
+  - FE hiển thị nguyên văn thông điệp tiếng Việt của backend (không cần nhập tay mã lỗi).
+
+### v1.2.20 (2026-12-10)
+- ⏱️ **Xử lý Gemini timeout đúng ngữ nghĩa (không còn "Lỗi hệ thống")**:
+  - `GeminiExtractor` trả ngay `ErrCodeExtractionTimeout` (mã **21**) khi hết thời gian chờ, **không retry và không đổi fallback model** (trước đây retry 2–3 lần khiến thí sinh chờ tới ~60 giây rồi nhận "Lỗi hệ thống").
+  - `Process()` map `context.DeadlineExceeded`/`context.Canceled` thành mã 21 với thông điệp *"Dịch vụ đọc giấy tờ phản hồi quá lâu, vui lòng thử lại sau ít phút"*; worker chuyển nguyên mã + thông điệp này qua `ocr_failed`.
+  - Retry viền đệm cho ảnh crop chỉ chạy khi còn ≥ 20 giây trong ngân sách xử lý (tránh biến lỗi thiếu góc thành lỗi timeout toàn cục).
+  - FE hiển thị tiêu đề "Hết thời gian xử lý" + gợi ý thử lại thay vì "Lỗi hệ thống"/"Dịch vụ bận".
 
 ### v1.2.19 (2026-12-10)
 - 🔁 **Đổi nghiệp vụ hồ sơ thí sinh sang "đăng ký trước — rà soát sau"**:

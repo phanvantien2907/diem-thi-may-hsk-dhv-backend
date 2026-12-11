@@ -43,9 +43,10 @@ type ExtractOptions struct {
 }
 
 type inflightExtraction struct {
-	done   chan struct{}
-	result *entities.BuildResult
-	err    error
+	done    chan struct{}
+	result  *entities.BuildResult
+	err     error
+	logOnce sync.Once
 }
 
 type asyncTask struct {
@@ -118,6 +119,9 @@ type Service struct {
 	cache          map[string]cachedBuildResult
 	dhashByAccount map[int64][]dhashCacheEntry
 	inflight       map[string]*inflightExtraction
+	// inflightJobs maps croppedKey -> requestID so repeated uploads of the SAME image while
+	// a job is still running reuse that job instead of queueing a duplicate (and polling twice).
+	inflightJobs map[string]string
 }
 
 // NewService constructs an IdCardService with a concurrency semaphore and async job queue.
@@ -143,6 +147,7 @@ func NewService(extractor IdCardExtractor, cfg Config, todayFn func() time.Time)
 		cache:             make(map[string]cachedBuildResult),
 		dhashByAccount:    make(map[int64][]dhashCacheEntry),
 		inflight:          make(map[string]*inflightExtraction),
+		inflightJobs:      make(map[string]string),
 	}
 }
 
@@ -314,6 +319,8 @@ func (s *Service) workerLoop(ctx context.Context) {
 			}
 			s.jobsMu.Unlock()
 
+			s.releaseInflightJob(task.requestID)
+
 			if s.hub != nil && task.userID > 0 && wsPayload != nil {
 				s.hub.SendToUser(task.userID, ws.EventCCCDExtracted, wsPayload)
 			}
@@ -387,6 +394,39 @@ func (s *Service) EnqueueAsyncWithOptions(userID int64, imageBytes []byte, reque
 		}
 	}
 
+	// Reuse an in-flight job for the exact same image instead of queueing a duplicate.
+	// (The FE may issue the same upload twice — e.g. crop-confirm + auto-scan — previously
+	// this created two jobs, duplicated polling, and flooded "joining in-flight" logs.)
+	croppedKey := ComputeCacheKey(imageBytes, s.activeModelName(), s.promptVersionHash, s.cfg.SecondPassOnConflict)
+	if !opts.ForceRescan {
+		s.dedupMu.Lock()
+		if existingID, ok := s.inflightJobs[croppedKey]; ok {
+			s.dedupMu.Unlock()
+			s.jobsMu.Lock()
+			existing, exists := s.jobs[existingID]
+			if exists && existing.UserID == userID &&
+				existing.Status != enum.JobStatusCompleted && existing.Status != enum.JobStatusFailed {
+				copyRec := *existing
+				s.jobsMu.Unlock()
+				// Job của chính request này (hiếm) hoặc job trùng ảnh: trả lại để FE subscribe.
+				if existingID != requestID {
+					s.jobsMu.Lock()
+					delete(s.jobs, requestID)
+					s.jobsMu.Unlock()
+					log.Printf("[cccd.pipeline] reuse in-flight job (sha256=%s) rid=%s (deduped upload)", croppedKey[:12], existingID)
+				}
+				return &copyRec, nil
+			}
+			s.jobsMu.Unlock()
+			// Job cũ đã xong/bị xoá: ghi đè bằng job mới bên dưới.
+		} else {
+			s.dedupMu.Unlock()
+		}
+		s.dedupMu.Lock()
+		s.inflightJobs[croppedKey] = requestID
+		s.dedupMu.Unlock()
+	}
+
 	imgCopy := append([]byte(nil), imageBytes...)
 	select {
 	case s.jobQueue <- asyncTask{
@@ -402,6 +442,21 @@ func (s *Service) EnqueueAsyncWithOptions(userID int64, imageBytes []byte, reque
 		s.jobsMu.Unlock()
 		return nil, NewPipelineError(ErrCodeExtractionFailed, "Dịch vụ đọc giấy tờ đang lỗi hoặc quá tải")
 	}
+}
+
+// releaseInflightJob removes any croppedKey -> requestID mapping once a job finishes so the
+// next upload of the same image runs a fresh extraction.
+func (s *Service) releaseInflightJob(requestID string) {
+	if requestID == "" {
+		return
+	}
+	s.dedupMu.Lock()
+	for key, id := range s.inflightJobs {
+		if id == requestID {
+			delete(s.inflightJobs, key)
+		}
+	}
+	s.dedupMu.Unlock()
 }
 
 // GetJob retrieves an AsyncJobRecord by requestID, strictly enforcing positive user ownership,
@@ -458,6 +513,16 @@ func (s *Service) ProcessWithOptions(ctx context.Context, imageBytes []byte, req
 		if errors.As(err, &pErr) {
 			log.Printf("[cccd.pipeline] rid=%s error code=%d elapsed_ms=%d", requestID, pErr.Code, elapsed)
 			return ToErrorIdCardResponseDTO(pErr.Code, pErr.Message, requestID, elapsed)
+		}
+		// Context hết hạn / bị hủy trong lúc gọi Gemini không phải "lỗi hệ thống" — trả mã
+		// timeout (21) để FE hiển thị "thử lại sau ít phút" thay vì "Lỗi hệ thống".
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			log.Printf("[cccd.pipeline] rid=%s ai timeout elapsed_ms=%d", requestID, elapsed)
+			return ToErrorIdCardResponseDTO(ErrCodeExtractionTimeout, "Dịch vụ đọc giấy tờ phản hồi quá lâu, vui lòng thử lại sau ít phút", requestID, elapsed)
+		}
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			log.Printf("[cccd.pipeline] rid=%s canceled elapsed_ms=%d", requestID, elapsed)
+			return ToErrorIdCardResponseDTO(ErrCodeExtractionTimeout, "Yêu cầu đọc giấy tờ đã bị hủy, vui lòng thử lại", requestID, elapsed)
 		}
 		log.Printf("[cccd.pipeline] rid=%s unexpected error elapsed_ms=%d", requestID, elapsed)
 		return ToErrorIdCardResponseDTO(ErrCodeInternal, "Lỗi hệ thống", requestID, elapsed)
@@ -576,7 +641,10 @@ func (s *Service) runWithOptions(ctx context.Context, imageBytes []byte, opts Ex
 	if !opts.ForceRescan {
 		if flight, ok := s.inflight[croppedKey]; ok {
 			s.dedupMu.Unlock()
-			log.Printf("[cccd.pipeline] joining in-flight extraction (sha256=%s) - saved duplicate Gemini API call", croppedKey[:12])
+			// Chỉ log 1 lần cho mỗi lượt trích xuất để không làm ngập log docker.
+			flight.logOnce.Do(func() {
+				log.Printf("[cccd.pipeline] joining in-flight extraction (sha256=%s) - saved duplicate Gemini API call", croppedKey[:12])
+			})
 			select {
 			case <-ctx.Done():
 				return nil, NewPipelineError(ErrCodeExtractionTimeout, "Không kết nối được dịch vụ đọc giấy tờ", ctx.Err())
@@ -631,7 +699,11 @@ func (s *Service) runWithOptions(ctx context.Context, imageBytes []byte, opts Ex
 	// (identified by X-Source-Image-Hash) get exactly one retry with a neutral border so the
 	// corners are visibly separated from the edge.
 	if extractErr != nil && opts.SourceImageHash != "" && shouldRetryWithPadding(extractErr) {
-		if padded, ok := padPreparedImage(prepared, 0.035); ok {
+		// Chỉ retry khi còn đủ thời gian cho một lượt gọi Gemini nữa; tránh biến một
+		// ảnh lỗi thành lỗi timeout toàn cục (worker cap 60s).
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 20*time.Second {
+			log.Printf("[cccd.pipeline] skip padded retry: only %s left", time.Until(deadline).Round(time.Second))
+		} else if padded, ok := padPreparedImage(prepared, 0.035); ok {
 			log.Printf("[cccd.pipeline] retrying pre-cropped image with neutral padding (code=%d)", pipelineErrorCode(extractErr))
 			result, extractErr = s.extractAndBuild(ctx, padded)
 		}

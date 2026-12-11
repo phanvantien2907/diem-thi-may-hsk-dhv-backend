@@ -136,6 +136,12 @@ func main() {
 	if cfg.GeminiTimeoutSec > 0 {
 		cccdCfg.GeminiTimeoutSec = cfg.GeminiTimeoutSec
 	}
+	if cfg.GeminiQuotaCooldownSec > 0 {
+		cccdCfg.GeminiQuotaCooldownSec = cfg.GeminiQuotaCooldownSec
+	}
+	if len(cfg.GeminiFallbackModels) > 0 {
+		cccdCfg.GeminiFallbackModels = cfg.GeminiFallbackModels
+	}
 	if cfg.CCCDMaxConcurrency > 0 {
 		cccdCfg.MaxConcurrency = cfg.CCCDMaxConcurrency
 	}
@@ -145,6 +151,17 @@ func main() {
 		log.Printf("[main] CCCD Gemini extractor initialized (model=%s)", cccdCfg.GeminiModel)
 	} else {
 		log.Printf("[main] GEMINI_API_KEY not configured (%v); CCCD AI extraction awaits API key", err)
+	}
+
+	// Fallback OCR: khi Gemini hết quota / 503 / timeout, dùng Google Cloud Vision OCR
+	// (credentials đã cấu hình trong GOOGLE_CLOUD_CREDENTIALS_PATH).
+	if cccdExtractor != nil && cfg.GoogleCloudCredentialsPath != "" && cfg.CCCDVisionFallback {
+		if visExt, visErr := cccd.NewVisionOCRExtractor(context.Background(), cfg.GoogleCloudCredentialsPath); visErr == nil {
+			cccdExtractor = cccd.NewFallbackExtractor(cccdExtractor, visExt)
+			log.Println("[main] CCCD Cloud Vision OCR fallback enabled")
+		} else {
+			log.Printf("[main] Cloud Vision OCR fallback unavailable: %v", visErr)
+		}
 	}
 	cccdSvc := cccd.NewService(cccdExtractor, cccdCfg, nil)
 	cccdSvc.SetHub(hub)

@@ -3,10 +3,14 @@ package cccd
 // Config holds operational and image validation parameters for the CCCD OCR/AI service.
 type Config struct {
 	// Gemini API settings
-	GeminiAPIKey     string
-	GeminiModel      string
-	GeminiTimeoutSec float64
-	GeminiMaxRetries int
+	GeminiAPIKey           string
+	GeminiModel            string
+	GeminiTimeoutSec       float64
+	GeminiMaxRetries       int
+	GeminiQuotaCooldownSec float64
+	// GeminiFallbackModels is the model rotation order used when the primary model is
+	// out of quota (429), missing (404), timing out or returning 5xx.
+	GeminiFallbackModels []string
 
 	// Image validation thresholds (compatible with FPT.AI Reader recommendations)
 	MaxUploadBytes int
@@ -38,6 +42,7 @@ func DefaultConfig() Config {
 		GeminiModel:             DefaultGeminiVisionModel,
 		GeminiTimeoutSec:        45.0,
 		GeminiMaxRetries:        2,
+		GeminiQuotaCooldownSec:  60.0,
 		MaxUploadBytes:          5 * 1024 * 1024, // 5 MB
 		MinImageWidth:           0,               // Relaxed: allow arbitrary resolutions and orientations
 		MinImageHeight:          0,               // Relaxed: allow portrait/square orientations
