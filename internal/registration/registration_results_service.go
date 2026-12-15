@@ -1245,6 +1245,11 @@ func (s *Service) AdminTransferRegistration(ctx context.Context, registrationID,
 		return response.ExamRegistrationResponseDTO{}, err
 	}
 
+	// P0 Shared Service-Layer Gate: Admin transfers MUST also pass the 14th-birthday birth_certificate check.
+	if err := checkBirthCertificateAgeGateQuerier(ctx, tx, candidateID, req.NewExamSessionID); err != nil {
+		return response.ExamRegistrationResponseDTO{}, err
+	}
+
 	var updatedRegID int64
 	err = tx.QueryRowContext(ctx,
 		"SELECT fn_transfer_registration($1, $2, $3, 15)",

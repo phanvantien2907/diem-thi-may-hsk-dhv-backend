@@ -34,11 +34,23 @@ type DuplicateExamPeriodResponseDTO struct {
 	Period             ExamPeriodResponseDTO `json:"period"`
 }
 
+// AffectedUnder14CandidateDTO identifies a candidate using birth_certificate whose rescheduled
+// exam session now falls on or after their 14th birthday, requiring CCCD/Passport supplementation.
+type AffectedUnder14CandidateDTO struct {
+	CandidateID        int64  `json:"candidate_id"`
+	AccountID          int64  `json:"account_id"`
+	FullName           string `json:"full_name"`
+	ExamSessionID      int64  `json:"exam_session_id"`
+	NewExamDate        string `json:"new_exam_date"`       // YYYY-MM-DD
+	SupplementDeadline string `json:"supplement_deadline"` // YYYY-MM-DD (new_exam_date - 3 days)
+}
+
 // RescheduleExamPeriodResponseDTO contains the result of rescheduling an exam period.
 type RescheduleExamPeriodResponseDTO struct {
-	PeriodID          int64                 `json:"period_id"`
-	UpdatedSessions   int                   `json:"updated_sessions"`
-	CandidatesAlerted int                   `json:"candidates_alerted"`
-	Reason            string                `json:"reason"`
-	Period            ExamPeriodResponseDTO `json:"period"`
+	PeriodID                  int64                         `json:"period_id"`
+	UpdatedSessions           int                           `json:"updated_sessions"`
+	CandidatesAlerted         int                           `json:"candidates_alerted"`
+	Reason                    string                        `json:"reason"`
+	Period                    ExamPeriodResponseDTO         `json:"period"`
+	AffectedUnder14Candidates []AffectedUnder14CandidateDTO `json:"affected_under14_candidates,omitempty"`
 }

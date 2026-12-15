@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -394,6 +395,10 @@ func TestAdminTransferRegistration_UsesStoredFunctionAndPreservesRegistration(t 
 		WillReturnRows(sqlmock.NewRows([]string{
 			"exam_registration_candidate_id", "exam_registration_exam_session_id", "exam_registration_exam_seat_id", "version",
 		}).AddRow(int64(77), int64(101), int64(1001), 1))
+
+	mock.ExpectQuery(`SELECT c\.candidate_dob, es\.exam_session_date`).
+		WithArgs(int64(77), int64(102)).
+		WillReturnError(sql.ErrNoRows)
 
 	mock.ExpectQuery(`SELECT fn_transfer_registration\(\$1, \$2, \$3, 15\)`).
 		WithArgs(int64(501), int64(102), int64(77)).

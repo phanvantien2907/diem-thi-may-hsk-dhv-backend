@@ -67,10 +67,14 @@ type AdminCancelPaymentRequestDTO struct {
 }
 
 // AdminMarkRefundRequestDTO requires evidence when marking a payment for refund.
+// For under-14 candidates, RefundRecipientType MUST be 'original_payer' or 'legal_guardian' (never 'candidate').
 type AdminMarkRefundRequestDTO struct {
-	Version      int      `json:"version" validate:"required,min=1"`
-	EvidenceURLs []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
-	Reason       string   `json:"reason" validate:"required,min=3"`
+	Version                    int      `json:"version" validate:"required,min=1"`
+	EvidenceURLs               []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
+	Reason                     string   `json:"reason" validate:"required,min=3"`
+	RefundRecipientType        string   `json:"refund_recipient_type" validate:"omitempty,oneof=original_payer legal_guardian candidate"`
+	RefundRecipientName        string   `json:"refund_recipient_name" validate:"omitempty,max=150"`
+	RefundRecipientAccountNote string   `json:"refund_recipient_account_note" validate:"omitempty,max=255"`
 }
 
 // AdminTopUpPaymentRequestDTO is the payload for creating a top-up payment link.
@@ -127,12 +131,15 @@ type AdminListSuspenseRequestDTO struct {
 	Search string `form:"search"`
 }
 
-// AdminConfirmRefundRequestDTO is the payload for confirming that a refund has been transferred to candidate.
+// AdminConfirmRefundRequestDTO is the payload for confirming that a refund has been transferred.
 type AdminConfirmRefundRequestDTO struct {
-	Version      int      `json:"version" validate:"required,min=1"`
-	EvidenceURLs []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
-	BankRef      string   `json:"bank_ref" validate:"required,min=2"`
-	Note         string   `json:"note"`
+	Version                    int      `json:"version" validate:"required,min=1"`
+	EvidenceURLs               []string `json:"evidence_urls" validate:"required,min=1,dive,url"`
+	BankRef                    string   `json:"bank_ref" validate:"required,min=2"`
+	Note                       string   `json:"note"`
+	RefundRecipientType        string   `json:"refund_recipient_type" validate:"omitempty,oneof=original_payer legal_guardian candidate"`
+	RefundRecipientName        string   `json:"refund_recipient_name" validate:"omitempty,max=150"`
+	RefundRecipientAccountNote string   `json:"refund_recipient_account_note" validate:"omitempty,max=255"`
 }
 
 // AdminImportSuspenseItemDTO represents a single row in an imported statement.

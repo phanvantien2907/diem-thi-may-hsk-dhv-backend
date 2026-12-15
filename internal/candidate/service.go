@@ -593,6 +593,22 @@ func (s *Service) UploadDocument(ctx context.Context, accountID int64, req reque
 		return response.DocumentResponseDTO{}, ErrInvalidIssueDate
 	}
 
+	// Enforce Article 19, Luật Căn cước 2023 for birth_certificate (< 14 years old + mandatory Guardian)
+	if req.DocType == string(enum.DocumentTypeBirthCert) {
+		var dob time.Time
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT candidate_dob FROM candidates WHERE candidate_id = $1 AND candidate_is_deleted = FALSE`,
+			candidateID,
+		).Scan(&dob); errors.Is(err, sql.ErrNoRows) {
+			return response.DocumentResponseDTO{}, ErrCandidateProfileNotFound
+		} else if err != nil {
+			return response.DocumentResponseDTO{}, fmt.Errorf("candidate: lookup dob for birth_certificate: %w", err)
+		}
+		if err := ValidateBirthCertificateEligibility(dob, NowVietnam(), req.Guardian); err != nil {
+			return response.DocumentResponseDTO{}, err
+		}
+	}
+
 	// Prevent duplicate document numbers: check if another candidate already registered with this document number
 	var existingDocCandidateID int64
 	err = s.db.QueryRowContext(ctx, `
@@ -635,11 +651,34 @@ func (s *Service) UploadDocument(ctx context.Context, accountID int64, req reque
 		return response.DocumentResponseDTO{}, err
 	}
 
+	// P0 Anti-Bypass: Under-14 birth_certificate + Guardian MUST ALWAYS require manual Admin review
+	// (3-point verification: birth certificate + guardian 2-sided CCCD + portrait). Never auto-verify via portrait AI.
+	if req.DocType == string(enum.DocumentTypeBirthCert) {
+		verificationStatus = enum.DocVerificationPending
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return response.DocumentResponseDTO{}, fmt.Errorf("candidate: begin tx: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
+
+	// P0 Reopen-Review Guard: When submitting/updating birth_certificate + guardian, revoke any prior
+	// 'verified' status on earlier documents for this candidate so guardian changes cannot bypass approval.
+	if req.DocType == string(enum.DocumentTypeBirthCert) {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE candidate_documents
+			SET candidate_document_verification_status = 'pending',
+			    candidate_document_rejection_reason    = NULL,
+			    version                                = version + 1
+			WHERE candidate_document_candidate_id = $1
+			  AND candidate_document_is_deleted   = FALSE
+			  AND candidate_document_verification_status = 'verified'`,
+			candidateID,
+		); err != nil {
+			return response.DocumentResponseDTO{}, fmt.Errorf("candidate: reopen prior verified docs: %w", err)
+		}
+	}
 
 	var e entities.CandidateDocumentEntity
 	err = scanDocument(tx.QueryRowContext(ctx, `
@@ -658,6 +697,16 @@ func (s *Service) UploadDocument(ctx context.Context, accountID int64, req reque
 	), &e)
 	if err != nil {
 		return response.DocumentResponseDTO{}, fmt.Errorf("candidate: upload document: %w", err)
+	}
+
+	// Upsert legal guardian inside the same transaction when submitting birth_certificate
+	var savedGuardian *entities.CandidateGuardianEntity
+	if req.DocType == string(enum.DocumentTypeBirthCert) && req.Guardian != nil {
+		g, err := s.upsertCandidateGuardianTx(ctx, tx, candidateID, req.Guardian)
+		if err != nil {
+			return response.DocumentResponseDTO{}, err
+		}
+		savedGuardian = &g
 	}
 
 	// Bump aggregate candidate version so concurrent admin approvals against an older version fail safely (anti-ABA).
@@ -683,7 +732,116 @@ func (s *Service) UploadDocument(ctx context.Context, accountID int64, req reque
 		return response.DocumentResponseDTO{}, fmt.Errorf("candidate: commit: %w", err)
 	}
 	s.InvalidateCandidateCacheByAccountID(ctx, accountID)
-	return ToDocumentResponseDTO(e), nil
+	docResp := ToDocumentResponseDTO(e)
+	if savedGuardian != nil {
+		gDTO := ToGuardianResponseDTO(*savedGuardian)
+		docResp.Guardian = &gDTO
+	}
+	return docResp, nil
+}
+
+const guardianSelectCols = `
+	guardian_id, guardian_candidate_id, guardian_full_name, guardian_relationship,
+	guardian_id_number, guardian_phone, guardian_email,
+	guardian_front_image_url, guardian_back_image_url, guardian_authorization_doc_url,
+	version`
+
+func scanGuardian(row *sql.Row, g *entities.CandidateGuardianEntity) error {
+	return row.Scan(
+		&g.GuardianID, &g.GuardianCandidateID, &g.GuardianFullName, &g.GuardianRelationship,
+		&g.GuardianIDNumber, &g.GuardianPhone, &g.GuardianEmail,
+		&g.GuardianFrontImageURL, &g.GuardianBackImageURL, &g.GuardianAuthorizationDocURL,
+		&g.Version,
+	)
+}
+
+// GetActiveGuardianByCandidateID returns the active (non-deleted) legal guardian for a candidate, or nil if none exists.
+func (s *Service) GetActiveGuardianByCandidateID(ctx context.Context, candidateID int64) (*entities.CandidateGuardianEntity, error) {
+	var g entities.CandidateGuardianEntity
+	err := scanGuardian(s.db.QueryRowContext(ctx, `
+		SELECT `+guardianSelectCols+`
+		FROM candidate_guardians
+		WHERE guardian_candidate_id = $1
+		  AND guardian_is_deleted = FALSE
+		LIMIT 1`, candidateID,
+	), &g)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("candidate: get guardian: %w", err)
+	}
+	return &g, nil
+}
+
+// upsertCandidateGuardianTx inserts or updates the candidate's active guardian with Optimistic Locking.
+func (s *Service) upsertCandidateGuardianTx(ctx context.Context, tx *sql.Tx, candidateID int64, req *request.GuardianInfoRequestDTO) (entities.CandidateGuardianEntity, error) {
+	var existingID int64
+	var existingVersion int
+	err := tx.QueryRowContext(ctx, `
+		SELECT guardian_id, version
+		FROM candidate_guardians
+		WHERE guardian_candidate_id = $1
+		  AND guardian_is_deleted = FALSE
+		LIMIT 1`, candidateID,
+	).Scan(&existingID, &existingVersion)
+
+	if errors.Is(err, sql.ErrNoRows) {
+		var g entities.CandidateGuardianEntity
+		err = scanGuardian(tx.QueryRowContext(ctx, `
+			INSERT INTO candidate_guardians
+			       (guardian_candidate_id, guardian_full_name, guardian_relationship,
+			        guardian_id_number, guardian_phone, guardian_email,
+			        guardian_front_image_url, guardian_back_image_url, guardian_authorization_doc_url)
+			VALUES ($1,$2,$3,$4,$5,NULLIF($6,''),$7,$8,NULLIF($9,''))
+			RETURNING `+guardianSelectCols,
+			candidateID, strings.TrimSpace(req.FullName), strings.TrimSpace(req.Relationship),
+			strings.TrimSpace(req.IDNumber), strings.TrimSpace(req.Phone), strings.TrimSpace(req.Email),
+			strings.TrimSpace(req.FrontImageURL), strings.TrimSpace(req.BackImageURL), strings.TrimSpace(req.AuthorizationDocURL),
+		), &g)
+		if err != nil {
+			return entities.CandidateGuardianEntity{}, fmt.Errorf("candidate: insert guardian: %w", err)
+		}
+		return g, nil
+	}
+	if err != nil {
+		return entities.CandidateGuardianEntity{}, fmt.Errorf("candidate: lookup guardian: %w", err)
+	}
+
+	expectedVersion := existingVersion
+	if req.Version != nil {
+		expectedVersion = *req.Version
+	}
+
+	var g entities.CandidateGuardianEntity
+	err = scanGuardian(tx.QueryRowContext(ctx, `
+		UPDATE candidate_guardians
+		SET guardian_full_name             = $1,
+		    guardian_relationship          = $2,
+		    guardian_id_number             = $3,
+		    guardian_phone                 = $4,
+		    guardian_email                 = NULLIF($5,''),
+		    guardian_front_image_url       = $6,
+		    guardian_back_image_url        = $7,
+		    guardian_authorization_doc_url = NULLIF($8,''),
+		    version                        = version + 1,
+		    guardian_updated_at            = NOW()
+		WHERE guardian_id = $9
+		  AND version = $10
+		  AND guardian_is_deleted = FALSE
+		RETURNING `+guardianSelectCols,
+		strings.TrimSpace(req.FullName), strings.TrimSpace(req.Relationship),
+		strings.TrimSpace(req.IDNumber), strings.TrimSpace(req.Phone), strings.TrimSpace(req.Email),
+		strings.TrimSpace(req.FrontImageURL), strings.TrimSpace(req.BackImageURL), strings.TrimSpace(req.AuthorizationDocURL),
+		existingID, expectedVersion,
+	), &g)
+	if errors.Is(err, sql.ErrNoRows) {
+		return entities.CandidateGuardianEntity{}, exception.ErrOptimisticLockConflict
+	}
+	if err != nil {
+		return entities.CandidateGuardianEntity{}, fmt.Errorf("candidate: update guardian: %w", err)
+	}
+	return g, nil
 }
 
 // validatePortrait runs the portrait validator and maps its outcome to the
@@ -1304,6 +1462,16 @@ func (s *Service) AdminGetCandidate(ctx context.Context, candidateID int64, admi
 		return response.AdminCandidateResponseDTO{}, fmt.Errorf("candidate: admin get doc: %w", err)
 	}
 
+	dto.RequiresGuardian = dto.LatestDocument != nil &&
+		dto.LatestDocument.DocType == string(enum.DocumentTypeBirthCert)
+
+	if dto.IsUnder14 || dto.RequiresGuardian {
+		if guardianEntity, gErr := s.GetActiveGuardianByCandidateID(ctx, candidateID); gErr == nil && guardianEntity != nil {
+			gDTO := ToAdminGuardianResponseDTO(*guardianEntity)
+			dto.Guardian = &gDTO
+		}
+	}
+
 	if actorID > 0 {
 		dto.ReviewLock = s.acquireOrInspectSoftLock(ctx, candidateID, actorID)
 		if dto.LatestDocument != nil &&
@@ -1317,6 +1485,12 @@ func (s *Service) AdminGetCandidate(ctx context.Context, candidateID int64, admi
 			accessedFields := []string{"full_name", "dob", "phone", "email"}
 			if dto.LatestDocument != nil {
 				accessedFields = append(accessedFields, "doc_number", "front_image_url", "back_image_url", "portrait_image_url")
+			}
+			if dto.Guardian != nil {
+				accessedFields = append(accessedFields,
+					"guardian_full_name", "guardian_id_number", "guardian_phone",
+					"guardian_front_image_url", "guardian_back_image_url", "guardian_authorization_doc_url",
+				)
 			}
 			newVal, _ := json.Marshal(map[string]any{
 				"accessed_fields": accessedFields,
@@ -1428,6 +1602,55 @@ func (s *Service) AdminApproveDocument(ctx context.Context, adminID, candidateID
 	}
 	if strings.TrimSpace(frontURL) == "" || strings.TrimSpace(portraitURL) == "" {
 		return ErrMissingIdentityPhotos
+	}
+
+	// 1b. P0 Guardian & Age Guard at Approval Time:
+	// Never approve a birth_certificate document unless candidate is still < 14 AND has a complete,
+	// valid active guardian record (>= 18 years old, 2-sided CCCD, + authorization doc if legal_guardian).
+	if docType == string(enum.DocumentTypeBirthCert) {
+		var dob time.Time
+		if err := tx.QueryRowContext(ctx,
+			`SELECT candidate_dob FROM candidates WHERE candidate_id = $1 AND candidate_is_deleted = FALSE`,
+			candidateID,
+		).Scan(&dob); err != nil {
+			return fmt.Errorf("candidate: lookup dob before approve: %w", err)
+		}
+		var g entities.CandidateGuardianEntity
+		gErr := scanGuardian(tx.QueryRowContext(ctx, `
+			SELECT `+guardianSelectCols+`
+			FROM candidate_guardians
+			WHERE guardian_candidate_id = $1
+			  AND guardian_is_deleted = FALSE
+			LIMIT 1`, candidateID,
+		), &g)
+		if errors.Is(gErr, sql.ErrNoRows) {
+			return &GuardianPolicyError{
+				Message: "Không thể duyệt hồ sơ Giấy khai sinh (< 14 tuổi) vì thiếu thông tin Người giám hộ hợp lệ",
+			}
+		}
+		if gErr != nil {
+			return fmt.Errorf("candidate: lookup guardian before approve: %w", gErr)
+		}
+		authURL := ""
+		if g.GuardianAuthorizationDocURL != nil {
+			authURL = *g.GuardianAuthorizationDocURL
+		}
+		emailVal := ""
+		if g.GuardianEmail != nil {
+			emailVal = *g.GuardianEmail
+		}
+		if err := ValidateBirthCertificateEligibility(dob, NowVietnam(), &request.GuardianInfoRequestDTO{
+			FullName:            g.GuardianFullName,
+			Relationship:        string(g.GuardianRelationship),
+			IDNumber:            g.GuardianIDNumber,
+			Phone:               g.GuardianPhone,
+			Email:               emailVal,
+			FrontImageURL:       g.GuardianFrontImageURL,
+			BackImageURL:        g.GuardianBackImageURL,
+			AuthorizationDocURL: authURL,
+		}); err != nil {
+			return err
+		}
 	}
 
 	// 2. Hard-Blocker Duplicate ID Validation (Step 3)
@@ -1939,7 +2162,9 @@ func (s *Service) AdminGetRoster(ctx context.Context, examSessionID int64) ([]re
 		       c.candidate_nationality,
 		       d.candidate_document_number,
 		       d.candidate_document_type,
-		       d.candidate_document_portrait_image_url
+		       d.candidate_document_portrait_image_url,
+		       cg.guardian_full_name,
+		       cg.guardian_relationship
 		FROM exam_registrations er
 		JOIN candidates c
 		  ON c.candidate_id = er.exam_registration_candidate_id
@@ -1958,6 +2183,9 @@ func (s *Service) AdminGetRoster(ctx context.Context, examSessionID int64) ([]re
 		    ORDER BY candidate_document_created_at DESC
 		    LIMIT 1
 		) d ON TRUE
+		LEFT JOIN candidate_guardians cg
+		  ON cg.guardian_candidate_id = c.candidate_id
+		  AND cg.guardian_is_deleted = FALSE
 		WHERE er.exam_registration_exam_session_id = $1
 		  AND er.exam_registration_status = 'confirmed'
 		  AND er.exam_registration_is_deleted = FALSE
@@ -1974,17 +2202,24 @@ func (s *Service) AdminGetRoster(ctx context.Context, examSessionID int64) ([]re
 		var item response.RosterItemResponseDTO
 		var (
 			docNumber, docType, portraitURL sql.NullString
+			guardianName, guardianRel       sql.NullString
 		)
 		if err := rows.Scan(
 			&item.SeatNumber, &item.CandidateID,
 			&item.FullName, &item.DOB, &item.Gender, &item.Nationality,
 			&docNumber, &docType, &portraitURL,
+			&guardianName, &guardianRel,
 		); err != nil {
 			return nil, fmt.Errorf("candidate: roster scan: %w", err)
 		}
 		item.DocNumber = utils.MaskDocumentNumber(docNumber.String)
 		item.DocType = docType.String
 		item.PortraitImageURL = portraitURL.String
+		item.IsUnder14BirthCert = docType.String == string(enum.DocumentTypeBirthCert)
+		if item.IsUnder14BirthCert && guardianName.Valid && strings.TrimSpace(guardianName.String) != "" {
+			relLabel := enum.GuardianRelationship(guardianRel.String).LabelVN()
+			item.GuardianSummary = fmt.Sprintf("%s (%s) — Đối chiếu Giấy khai sinh bản gốc + CCCD Người giám hộ", guardianName.String, relLabel)
+		}
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {

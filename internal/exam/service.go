@@ -2378,6 +2378,15 @@ func (s *Service) AdminRescheduleExamPeriod(ctx context.Context, periodID, actor
 	}
 	sessionsCount, _ := res.RowsAffected()
 
+	// P0 Reschedule 14th-Birthday Transition Scan:
+	// Detect registered candidates using 'birth_certificate' whose new exam_session_date now falls on/after
+	// their 14th birthday, reopen their document review with a clear supplement deadline (new_exam_date - 3 days),
+	// notify them inside the same transaction, and return the list to Admin.
+	affectedUnder14, err := s.flagAffectedUnder14CandidatesOnRescheduleTx(ctx, tx, periodID, src.ExamPeriodName)
+	if err != nil {
+		return response.RescheduleExamPeriodResponseDTO{}, err
+	}
+
 	notifRes, err := tx.ExecContext(ctx, `
 		INSERT INTO notifications (
 			notification_account_id, notification_channel, notification_content, notification_status
@@ -2439,12 +2448,125 @@ func (s *Service) AdminRescheduleExamPeriod(ctx context.Context, periodID, actor
 	}
 
 	return response.RescheduleExamPeriodResponseDTO{
-		PeriodID:          periodID,
-		UpdatedSessions:   int(sessionsCount),
-		CandidatesAlerted: int(candidatesAlerted),
-		Reason:            req.Reason,
-		Period:            ToExamPeriodResponseDTO(updated, newPeriodState(updated), int(sessionsCount), nil, now),
+		PeriodID:                  periodID,
+		UpdatedSessions:           int(sessionsCount),
+		CandidatesAlerted:         int(candidatesAlerted),
+		Reason:                    req.Reason,
+		Period:                    ToExamPeriodResponseDTO(updated, newPeriodState(updated), int(sessionsCount), nil, now),
+		AffectedUnder14Candidates: affectedUnder14,
 	}, nil
+}
+
+func (s *Service) flagAffectedUnder14CandidatesOnRescheduleTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	periodID int64,
+	periodName string,
+) ([]response.AffectedUnder14CandidateDTO, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT DISTINCT ON (c.candidate_id)
+		       c.candidate_id,
+		       c.candidate_account_id,
+		       c.candidate_full_name,
+		       es.exam_session_id,
+		       es.exam_session_date,
+		       ld.candidate_document_id
+		FROM exam_registrations er
+		JOIN exam_sessions es
+		  ON es.exam_session_id = er.exam_registration_exam_session_id
+		  AND es.exam_session_is_deleted = FALSE
+		JOIN candidates c
+		  ON c.candidate_id = er.exam_registration_candidate_id
+		  AND c.candidate_is_deleted = FALSE
+		JOIN LATERAL (
+			SELECT candidate_document_id, candidate_document_type
+			FROM candidate_documents
+			WHERE candidate_document_candidate_id = c.candidate_id
+			  AND candidate_document_is_deleted = FALSE
+			ORDER BY candidate_document_created_at DESC
+			LIMIT 1
+		) ld ON TRUE
+		WHERE es.exam_session_exam_period_id = $1
+		  AND er.exam_registration_status IN ('confirmed', 'pending_payment')
+		  AND er.exam_registration_is_deleted = FALSE
+		  AND ld.candidate_document_type = 'birth_certificate'
+		  AND (c.candidate_dob + INTERVAL '14 years')::DATE <= es.exam_session_date
+		ORDER BY c.candidate_id, es.exam_session_date ASC`,
+		periodID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("exam: scan affected under-14 candidates on reschedule: %w", err)
+	}
+	defer rows.Close()
+
+	type affectedRow struct {
+		candidateID int64
+		accountID   int64
+		fullName    string
+		sessionID   int64
+		newExamDate time.Time
+		docID       int64
+	}
+	var list []affectedRow
+	for rows.Next() {
+		var r affectedRow
+		if err := rows.Scan(&r.candidateID, &r.accountID, &r.fullName, &r.sessionID, &r.newExamDate, &r.docID); err != nil {
+			return nil, fmt.Errorf("exam: scan affected under-14 row: %w", err)
+		}
+		list = append(list, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("exam: iterate affected under-14 rows: %w", err)
+	}
+
+	var result []response.AffectedUnder14CandidateDTO
+	for _, r := range list {
+		deadline := r.newExamDate.AddDate(0, 0, -3)
+		reason := fmt.Sprintf(
+			"Lịch thi mới (%s) vượt qua sinh nhật 14 tuổi theo Điều 19 Luật Căn cước 2023. Vui lòng bổ sung thẻ CCCD hoặc Hộ chiếu cá nhân trước ngày %s.",
+			r.newExamDate.Format("02/01/2006"),
+			deadline.Format("02/01/2006"),
+		)
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE candidate_documents
+			SET candidate_document_verification_status = 'pending',
+			    candidate_document_rejection_reason    = $1,
+			    version                                = version + 1
+			WHERE candidate_document_id = $2`,
+			reason, r.docID,
+		); err != nil {
+			return nil, fmt.Errorf("exam: reopen under-14 doc on reschedule: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE candidates
+			SET version = version + 1
+			WHERE candidate_id = $1 AND candidate_is_deleted = FALSE`,
+			r.candidateID,
+		); err != nil {
+			return nil, fmt.Errorf("exam: bump candidate version on reschedule: %w", err)
+		}
+		notifMsg := fmt.Sprintf(
+			"Yêu cầu bổ sung CCCD/Hộ chiếu (%s): Do dời lịch thi sang %s, thí sinh đã đủ 14 tuổi theo Điều 19 Luật Căn cước 2023. Vui lòng cập nhật CCCD hoặc Hộ chiếu cá nhân trước ngày %s để đủ điều kiện dự thi.",
+			periodName, r.newExamDate.Format("02/01/2006"), deadline.Format("02/01/2006"),
+		)
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO notifications (
+				notification_account_id, notification_channel, notification_content, notification_status
+			) VALUES ($1, 'email', $2, 'pending')`,
+			r.accountID, notifMsg,
+		); err != nil {
+			return nil, fmt.Errorf("exam: insert under-14 supplement notification: %w", err)
+		}
+		result = append(result, response.AffectedUnder14CandidateDTO{
+			CandidateID:        r.candidateID,
+			AccountID:          r.accountID,
+			FullName:           r.fullName,
+			ExamSessionID:      r.sessionID,
+			NewExamDate:        r.newExamDate.Format("2006-01-02"),
+			SupplementDeadline: deadline.Format("2006-01-02"),
+		})
+	}
+	return result, nil
 }
 
 // AdminCloseRegistration closes a period's registration early and cascades the closure to

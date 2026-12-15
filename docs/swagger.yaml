@@ -102,9 +102,13 @@ definitions:
       reason:
         minLength: 3
         type: string
+      version:
+        minimum: 1
+        type: integer
     required:
     - evidence_urls
     - reason
+    - version
     type: object
   request.AdminCancelRegistrationRequestDTO:
     properties:
@@ -115,8 +119,12 @@ definitions:
       reason:
         minLength: 3
         type: string
+      version:
+        minimum: 1
+        type: integer
     required:
     - reason
+    - version
     type: object
   request.AdminConfirmPaymentRequestDTO:
     properties:
@@ -127,8 +135,12 @@ definitions:
         type: array
       note:
         type: string
+      version:
+        minimum: 1
+        type: integer
     required:
     - evidence_urls
+    - version
     type: object
   request.AdminConfirmRefundRequestDTO:
     properties:
@@ -142,9 +154,25 @@ definitions:
         type: array
       note:
         type: string
+      refund_recipient_account_note:
+        maxLength: 255
+        type: string
+      refund_recipient_name:
+        maxLength: 150
+        type: string
+      refund_recipient_type:
+        enum:
+        - original_payer
+        - legal_guardian
+        - candidate
+        type: string
+      version:
+        minimum: 1
+        type: integer
     required:
     - bank_ref
     - evidence_urls
+    - version
     type: object
   request.AdminCreateSuspenseRequestDTO:
     properties:
@@ -235,9 +263,25 @@ definitions:
       reason:
         minLength: 3
         type: string
+      refund_recipient_account_note:
+        maxLength: 255
+        type: string
+      refund_recipient_name:
+        maxLength: 150
+        type: string
+      refund_recipient_type:
+        enum:
+        - original_payer
+        - legal_guardian
+        - candidate
+        type: string
+      version:
+        minimum: 1
+        type: integer
     required:
     - evidence_urls
     - reason
+    - version
     type: object
   request.AdminMatchSuspenseRequestDTO:
     properties:
@@ -292,9 +336,13 @@ definitions:
       refund_amount:
         minimum: 1000
         type: integer
+      version:
+        minimum: 1
+        type: integer
     required:
     - evidence_urls
     - note
+    - version
     type: object
   request.AdminTopUpPaymentRequestDTO:
     properties:
@@ -316,8 +364,12 @@ definitions:
         type: string
       return_url:
         type: string
+      version:
+        minimum: 1
+        type: integer
     required:
     - evidence_urls
+    - version
     type: object
   request.AdminTransferRegistrationRequestDTO:
     properties:
@@ -326,8 +378,12 @@ definitions:
         type: integer
       reason:
         type: string
+      version:
+        minimum: 1
+        type: integer
     required:
     - new_exam_session_id
+    - version
     type: object
   request.AdminUpdateDeliveryRequestDTO:
     properties:
@@ -376,9 +432,13 @@ definitions:
       target_session_id:
         minimum: 1
         type: integer
+      version:
+        minimum: 1
+        type: integer
     required:
     - reason
     - resolution
+    - version
     type: object
   request.ChangePasswordRequestDTO:
     properties:
@@ -404,6 +464,11 @@ definitions:
       reason:
         maxLength: 500
         type: string
+      version:
+        minimum: 1
+        type: integer
+    required:
+    - version
     type: object
   request.CreateDeliveryRequestDTO:
     properties:
@@ -442,7 +507,6 @@ definitions:
       start_date:
         type: string
     required:
-    - code
     - name
     type: object
   request.CreateExamSessionRequestDTO:
@@ -621,6 +685,42 @@ definitions:
     - new_password
     - temp_token
     type: object
+  request.GuardianInfoRequestDTO:
+    properties:
+      authorization_doc_url:
+        type: string
+      back_image_url:
+        type: string
+      email:
+        maxLength: 150
+        type: string
+      front_image_url:
+        type: string
+      full_name:
+        maxLength: 150
+        type: string
+      id_number:
+        type: string
+      phone:
+        maxLength: 20
+        type: string
+      relationship:
+        enum:
+        - father
+        - mother
+        - legal_guardian
+        type: string
+      version:
+        minimum: 1
+        type: integer
+    required:
+    - back_image_url
+    - front_image_url
+    - full_name
+    - id_number
+    - phone
+    - relationship
+    type: object
   request.IssueCertificateRequestDTO:
     properties:
       certificate_no:
@@ -724,9 +824,13 @@ definitions:
         maxLength: 500
         minLength: 5
         type: string
+      version:
+        minimum: 1
+        type: integer
     required:
     - evidence_urls
     - reason
+    - version
     type: object
   request.PayOSWebhookData:
     properties:
@@ -781,6 +885,11 @@ definitions:
       publish_at:
         description: RFC3339
         type: string
+      version:
+        minimum: 1
+        type: integer
+    required:
+    - version
     type: object
   request.RefreshTokenRequestDTO:
     properties:
@@ -800,9 +909,13 @@ definitions:
         maxLength: 500
         minLength: 5
         type: string
+      version:
+        minimum: 1
+        type: integer
     required:
     - evidence_urls
     - reason
+    - version
     type: object
   request.RegisterRequestDTO:
     properties:
@@ -832,14 +945,23 @@ definitions:
       registration_deadline:
         description: RFC3339
         type: string
+      version:
+        minimum: 1
+        type: integer
     required:
     - registration_deadline
+    - version
     type: object
   request.ReopenSessionRegistrationRequestDTO:
     properties:
       registration_deadline:
         description: RFC3339
         type: string
+      version:
+        minimum: 1
+        type: integer
+    required:
+    - version
     type: object
   request.RescheduleExamPeriodRequestDTO:
     properties:
@@ -855,9 +977,13 @@ definitions:
         maxLength: 500
         minLength: 5
         type: string
+      version:
+        minimum: 1
+        type: integer
     required:
     - new_start_date
     - reason
+    - version
     type: object
   request.ReserveSeatRequestDTO:
     properties:
@@ -909,8 +1035,12 @@ definitions:
       capacity:
         minimum: 1
         type: integer
+      version:
+        minimum: 1
+        type: integer
     required:
     - capacity
+    - version
     type: object
   request.UpdateExamPeriodRequestDTO:
     properties:
@@ -933,6 +1063,11 @@ definitions:
       start_date:
         description: YYYY-MM-DD
         type: string
+      version:
+        minimum: 1
+        type: integer
+    required:
+    - version
     type: object
   request.UpdateExamSessionRequestDTO:
     properties:
@@ -962,6 +1097,11 @@ definitions:
         - afternoon
         - evening
         type: string
+      version:
+        minimum: 1
+        type: integer
+    required:
+    - version
     type: object
   request.UploadDocumentRequestDTO:
     properties:
@@ -977,9 +1117,12 @@ definitions:
         enum:
         - cccd
         - passport
+        - birth_certificate
         type: string
       front_image_url:
         type: string
+      guardian:
+        $ref: '#/definitions/request.GuardianInfoRequestDTO'
       issue_date:
         description: YYYY-MM-DD
         type: string
@@ -1034,6 +1177,23 @@ definitions:
       ward:
         $ref: '#/definitions/response.FieldValueDTO'
     type: object
+  response.AffectedUnder14CandidateDTO:
+    properties:
+      account_id:
+        type: integer
+      candidate_id:
+        type: integer
+      exam_session_id:
+        type: integer
+      full_name:
+        type: string
+      new_exam_date:
+        description: YYYY-MM-DD
+        type: string
+      supplement_deadline:
+        description: YYYY-MM-DD (new_exam_date - 3 days)
+        type: string
+    type: object
   response.AsyncJobResponseDTO:
     properties:
       completed_at:
@@ -1069,6 +1229,8 @@ definitions:
         type: string
       front_image_url:
         type: string
+      guardian:
+        $ref: '#/definitions/response.GuardianResponseDTO'
       id:
         type: integer
       issue_date:
@@ -1083,6 +1245,8 @@ definitions:
         type: string
       verification_status:
         type: string
+      version:
+        type: integer
       ward_id:
         type: integer
     type: object
@@ -1137,6 +1301,8 @@ definitions:
         type: string
       updated_at:
         type: string
+      version:
+        type: integer
     type: object
   response.ExamSessionResponseDTO:
     properties:
@@ -1180,6 +1346,8 @@ definitions:
         type: string
       stored_status:
         type: string
+      version:
+        type: integer
     type: object
   response.FieldValueDTO:
     properties:
@@ -1201,6 +1369,31 @@ definitions:
       created_seats:
         type: integer
       session_id:
+        type: integer
+    type: object
+  response.GuardianResponseDTO:
+    properties:
+      authorization_doc_url:
+        type: string
+      back_image_url:
+        type: string
+      candidate_id:
+        type: integer
+      email:
+        type: string
+      front_image_url:
+        type: string
+      full_name:
+        type: string
+      id:
+        type: integer
+      id_number:
+        type: string
+      phone:
+        type: string
+      relationship:
+        type: string
+      version:
         type: integer
     type: object
   response.IdCardDataDTO:
@@ -1290,6 +1483,10 @@ definitions:
     type: object
   response.RescheduleExamPeriodResponseDTO:
     properties:
+      affected_under14_candidates:
+        items:
+          $ref: '#/definitions/response.AffectedUnder14CandidateDTO'
+        type: array
       candidates_alerted:
         type: integer
       period:

@@ -22,7 +22,10 @@ type AdminCandidateResponseDTO struct {
 	TargetExamLevel   *string                   `json:"target_exam_level"`
 	Version           int                       `json:"version"`
 	AccountVersion    int                       `json:"account_version"`
+	IsUnder14         bool                      `json:"is_under_14"`
+	RequiresGuardian  bool                      `json:"requires_guardian"`
 	LatestDocument    *AdminDocumentResponseDTO `json:"latest_document"`
+	Guardian          *AdminGuardianResponseDTO `json:"guardian,omitempty"`
 	ReviewLock        *CandidateReviewLockDTO   `json:"review_lock,omitempty"`
 }
 

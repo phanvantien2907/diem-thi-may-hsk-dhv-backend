@@ -13,6 +13,7 @@ import (
 	auditreq "github.com/hskvinh/backend/internal/audit/dto/request"
 	auditenum "github.com/hskvinh/backend/internal/audit/enum"
 	"github.com/hskvinh/backend/internal/cache"
+	"github.com/hskvinh/backend/internal/candidate"
 	"github.com/hskvinh/backend/internal/notification"
 	payreq "github.com/hskvinh/backend/internal/payment/dto/request"
 	payresp "github.com/hskvinh/backend/internal/payment/dto/response"
@@ -95,6 +96,63 @@ func (s *Service) GetCandidateID(ctx context.Context, accountID int64) (int64, e
 	return candidateID, nil
 }
 
+// Under14TransitionError is returned when a candidate whose latest identity document is
+// 'birth_certificate' attempts to register/transfer into an exam session on or after their 14th birthday.
+type Under14TransitionError struct {
+	ExamDate time.Time
+}
+
+func (e *Under14TransitionError) Error() string {
+	return fmt.Sprintf(
+		"Đến ngày thi %s, thí sinh đã đủ 14 tuổi theo Điều 19 Luật Căn cước 2023. Vui lòng cập nhật thẻ CCCD hoặc Hộ chiếu cá nhân trước khi đăng ký ca thi này.",
+		e.ExamDate.Format("02/01/2006"),
+	)
+}
+
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// checkBirthCertificateAgeGate enforces Article 19, Luật Căn cước 2023 at exam-booking/transfer/waitlist time:
+// if the candidate's latest document is 'birth_certificate' and exam_session_date >= 14th birthday,
+// the action is rejected with *Under14TransitionError.
+func (s *Service) checkBirthCertificateAgeGate(ctx context.Context, candidateID, sessionID int64) error {
+	return checkBirthCertificateAgeGateQuerier(ctx, s.db, candidateID, sessionID)
+}
+
+func checkBirthCertificateAgeGateQuerier(ctx context.Context, q rowQuerier, candidateID, sessionID int64) error {
+	var dob, examDate time.Time
+	err := q.QueryRowContext(ctx, `
+		SELECT c.candidate_dob, es.exam_session_date
+		FROM candidates c
+		JOIN exam_sessions es
+		  ON es.exam_session_id = $2
+		  AND es.exam_session_is_deleted = FALSE
+		JOIN LATERAL (
+			SELECT candidate_document_type
+			FROM candidate_documents
+			WHERE candidate_document_candidate_id = c.candidate_id
+			  AND candidate_document_is_deleted = FALSE
+			ORDER BY candidate_document_created_at DESC
+			LIMIT 1
+		) ld ON TRUE
+		WHERE c.candidate_id = $1
+		  AND c.candidate_is_deleted = FALSE
+		  AND ld.candidate_document_type = 'birth_certificate'`,
+		candidateID, sessionID,
+	).Scan(&dob, &examDate)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("registration: check birth_certificate age gate: %w", err)
+	}
+	if !candidate.IsUnder14OnDate(dob, examDate) {
+		return &Under14TransitionError{ExamDate: examDate}
+	}
+	return nil
+}
+
 // ReserveSeat atomically books a seat via fn_book_exam_seat (FOR UPDATE SKIP LOCKED).
 // candidateID comes from the JWT — never from the request body.
 // If an idempotencyKey is provided, it leverages Redis caching and graceful duplicate resolution.
@@ -113,6 +171,10 @@ func (s *Service) ReserveSeat(ctx context.Context, req request.ReserveSeatReques
 				return cached, nil
 			}
 		}
+	}
+
+	if err := s.checkBirthCertificateAgeGate(ctx, candidateID, req.ExamSessionID); err != nil {
+		return response.ExamRegistrationResponseDTO{}, err
 	}
 
 	var regID int64
@@ -345,6 +407,9 @@ func (s *Service) ConfirmPayment(ctx context.Context, registrationID, candidateI
 
 // TransferRegistration atomically moves a candidate to another session via fn_transfer_registration.
 func (s *Service) TransferRegistration(ctx context.Context, registrationID, candidateID int64, req request.TransferRegistrationRequestDTO) (response.ExamRegistrationResponseDTO, error) {
+	if err := s.checkBirthCertificateAgeGate(ctx, candidateID, req.NewExamSessionID); err != nil {
+		return response.ExamRegistrationResponseDTO{}, err
+	}
 	var newRegID int64
 	err := s.db.QueryRowContext(ctx,
 		"SELECT fn_transfer_registration($1, $2, $3, 15)",
@@ -441,6 +506,9 @@ func (s *Service) GetAdmissionSlip(ctx context.Context, registrationID, candidat
 // JoinWaitlist adds a candidate to the waitlist for a session.
 // Uses ON CONFLICT DO NOTHING to be idempotent — concurrent double-join is safe.
 func (s *Service) JoinWaitlist(ctx context.Context, sessionID, candidateID int64) (response.WaitlistResponseDTO, error) {
+	if err := s.checkBirthCertificateAgeGate(ctx, candidateID, sessionID); err != nil {
+		return response.WaitlistResponseDTO{}, err
+	}
 	var e entities.ExamWaitlistEntity
 	err := s.db.QueryRowContext(ctx, `
 		INSERT INTO exam_waitlists (exam_waitlist_candidate_id, exam_waitlist_exam_session_id)

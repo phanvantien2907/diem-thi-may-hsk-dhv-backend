@@ -67,6 +67,11 @@ func (h *Handler) ReserveSeat(c *gin.Context) {
 	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
 	reg, err := h.svc.ReserveSeat(c.Request.Context(), req, candidateID, idempotencyKey)
 	if err != nil {
+		var ageErr *Under14TransitionError
+		if errors.As(err, &ageErr) {
+			utils.BadRequest(c, ageErr.Error())
+			return
+		}
 		utils.Conflict(c, err.Error())
 		return
 	}
@@ -162,6 +167,11 @@ func (h *Handler) TransferRegistration(c *gin.Context) {
 	}
 	reg, err := h.svc.TransferRegistration(c.Request.Context(), id, candidateID, req)
 	if err != nil {
+		var ageErr *Under14TransitionError
+		if errors.As(err, &ageErr) {
+			utils.BadRequest(c, ageErr.Error())
+			return
+		}
 		utils.Conflict(c, err.Error())
 		return
 	}
@@ -261,6 +271,11 @@ func (h *Handler) JoinWaitlist(c *gin.Context) {
 	}
 	entry, err := h.svc.JoinWaitlist(c.Request.Context(), sessionID, candidateID)
 	if err != nil {
+		var ageErr *Under14TransitionError
+		if errors.As(err, &ageErr) {
+			utils.BadRequest(c, ageErr.Error())
+			return
+		}
 		utils.Conflict(c, err.Error())
 		return
 	}
@@ -690,6 +705,11 @@ func (h *Handler) AdminTransferRegistration(c *gin.Context) {
 	adminID := utils.MustAccountID(c)
 	res, err := h.svc.AdminTransferRegistration(c.Request.Context(), regID, adminID, req)
 	if err != nil {
+		var ageErr *Under14TransitionError
+		if errors.As(err, &ageErr) {
+			utils.BadRequest(c, ageErr.Error())
+			return
+		}
 		if exception.IsOptimisticLockConflict(err) {
 			utils.OptimisticLockConflict(c)
 			return

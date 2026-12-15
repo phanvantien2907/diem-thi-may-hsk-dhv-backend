@@ -7428,7 +7428,8 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "evidence_urls",
-                "reason"
+                "reason",
+                "version"
             ],
             "properties": {
                 "evidence_urls": {
@@ -7441,13 +7442,18 @@ const docTemplate = `{
                 "reason": {
                     "type": "string",
                     "minLength": 3
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
         "request.AdminCancelRegistrationRequestDTO": {
             "type": "object",
             "required": [
-                "reason"
+                "reason",
+                "version"
             ],
             "properties": {
                 "evidence_urls": {
@@ -7459,13 +7465,18 @@ const docTemplate = `{
                 "reason": {
                     "type": "string",
                     "minLength": 3
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
         "request.AdminConfirmPaymentRequestDTO": {
             "type": "object",
             "required": [
-                "evidence_urls"
+                "evidence_urls",
+                "version"
             ],
             "properties": {
                 "evidence_urls": {
@@ -7477,6 +7488,10 @@ const docTemplate = `{
                 },
                 "note": {
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -7484,7 +7499,8 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "bank_ref",
-                "evidence_urls"
+                "evidence_urls",
+                "version"
             ],
             "properties": {
                 "bank_ref": {
@@ -7500,6 +7516,26 @@ const docTemplate = `{
                 },
                 "note": {
                     "type": "string"
+                },
+                "refund_recipient_account_note": {
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "refund_recipient_name": {
+                    "type": "string",
+                    "maxLength": 150
+                },
+                "refund_recipient_type": {
+                    "type": "string",
+                    "enum": [
+                        "original_payer",
+                        "legal_guardian",
+                        "candidate"
+                    ]
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -7619,7 +7655,8 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "evidence_urls",
-                "reason"
+                "reason",
+                "version"
             ],
             "properties": {
                 "evidence_urls": {
@@ -7632,6 +7669,26 @@ const docTemplate = `{
                 "reason": {
                     "type": "string",
                     "minLength": 3
+                },
+                "refund_recipient_account_note": {
+                    "type": "string",
+                    "maxLength": 255
+                },
+                "refund_recipient_name": {
+                    "type": "string",
+                    "maxLength": 150
+                },
+                "refund_recipient_type": {
+                    "type": "string",
+                    "enum": [
+                        "original_payer",
+                        "legal_guardian",
+                        "candidate"
+                    ]
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -7695,7 +7752,8 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "evidence_urls",
-                "note"
+                "note",
+                "version"
             ],
             "properties": {
                 "evidence_urls": {
@@ -7712,13 +7770,18 @@ const docTemplate = `{
                 "refund_amount": {
                     "type": "integer",
                     "minimum": 1000
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
         "request.AdminTopUpPaymentRequestDTO": {
             "type": "object",
             "required": [
-                "evidence_urls"
+                "evidence_urls",
+                "version"
             ],
             "properties": {
                 "additional_amount": {
@@ -7745,13 +7808,18 @@ const docTemplate = `{
                 },
                 "return_url": {
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
         "request.AdminTransferRegistrationRequestDTO": {
             "type": "object",
             "required": [
-                "new_exam_session_id"
+                "new_exam_session_id",
+                "version"
             ],
             "properties": {
                 "new_exam_session_id": {
@@ -7760,6 +7828,10 @@ const docTemplate = `{
                 },
                 "reason": {
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -7816,7 +7888,8 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "reason",
-                "resolution"
+                "resolution",
+                "version"
             ],
             "properties": {
                 "reason": {
@@ -7831,6 +7904,10 @@ const docTemplate = `{
                     ]
                 },
                 "target_session_id": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "version": {
                     "type": "integer",
                     "minimum": 1
                 }
@@ -7855,6 +7932,9 @@ const docTemplate = `{
         },
         "request.CloseRegistrationRequestDTO": {
             "type": "object",
+            "required": [
+                "version"
+            ],
             "properties": {
                 "closed_reason": {
                     "type": "string",
@@ -7868,6 +7948,10 @@ const docTemplate = `{
                 "reason": {
                     "type": "string",
                     "maxLength": 500
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -7894,7 +7978,6 @@ const docTemplate = `{
         "request.CreateExamPeriodRequestDTO": {
             "type": "object",
             "required": [
-                "code",
                 "name"
             ],
             "properties": {
@@ -8169,6 +8252,55 @@ const docTemplate = `{
                 }
             }
         },
+        "request.GuardianInfoRequestDTO": {
+            "type": "object",
+            "required": [
+                "back_image_url",
+                "front_image_url",
+                "full_name",
+                "id_number",
+                "phone",
+                "relationship"
+            ],
+            "properties": {
+                "authorization_doc_url": {
+                    "type": "string"
+                },
+                "back_image_url": {
+                    "type": "string"
+                },
+                "email": {
+                    "type": "string",
+                    "maxLength": 150
+                },
+                "front_image_url": {
+                    "type": "string"
+                },
+                "full_name": {
+                    "type": "string",
+                    "maxLength": 150
+                },
+                "id_number": {
+                    "type": "string"
+                },
+                "phone": {
+                    "type": "string",
+                    "maxLength": 20
+                },
+                "relationship": {
+                    "type": "string",
+                    "enum": [
+                        "father",
+                        "mother",
+                        "legal_guardian"
+                    ]
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
+                }
+            }
+        },
         "request.IssueCertificateRequestDTO": {
             "type": "object",
             "required": [
@@ -8302,7 +8434,8 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "evidence_urls",
-                "reason"
+                "reason",
+                "version"
             ],
             "properties": {
                 "evidence_urls": {
@@ -8316,6 +8449,10 @@ const docTemplate = `{
                     "type": "string",
                     "maxLength": 500,
                     "minLength": 5
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -8394,10 +8531,17 @@ const docTemplate = `{
         },
         "request.PublishSessionRequestDTO": {
             "type": "object",
+            "required": [
+                "version"
+            ],
             "properties": {
                 "publish_at": {
                     "description": "RFC3339",
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -8416,7 +8560,8 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "evidence_urls",
-                "reason"
+                "reason",
+                "version"
             ],
             "properties": {
                 "evidence_urls": {
@@ -8430,6 +8575,10 @@ const docTemplate = `{
                     "type": "string",
                     "maxLength": 500,
                     "minLength": 5
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -8467,21 +8616,33 @@ const docTemplate = `{
         "request.ReopenPeriodRegistrationRequestDTO": {
             "type": "object",
             "required": [
-                "registration_deadline"
+                "registration_deadline",
+                "version"
             ],
             "properties": {
                 "registration_deadline": {
                     "description": "RFC3339",
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
         "request.ReopenSessionRegistrationRequestDTO": {
             "type": "object",
+            "required": [
+                "version"
+            ],
             "properties": {
                 "registration_deadline": {
                     "description": "RFC3339",
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -8489,7 +8650,8 @@ const docTemplate = `{
             "type": "object",
             "required": [
                 "new_start_date",
-                "reason"
+                "reason",
+                "version"
             ],
             "properties": {
                 "days_offset": {
@@ -8508,6 +8670,10 @@ const docTemplate = `{
                     "type": "string",
                     "maxLength": 500,
                     "minLength": 5
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -8581,10 +8747,15 @@ const docTemplate = `{
         "request.UpdateCapacityRequestDTO": {
             "type": "object",
             "required": [
-                "capacity"
+                "capacity",
+                "version"
             ],
             "properties": {
                 "capacity": {
+                    "type": "integer",
+                    "minimum": 1
+                },
+                "version": {
                     "type": "integer",
                     "minimum": 1
                 }
@@ -8592,6 +8763,9 @@ const docTemplate = `{
         },
         "request.UpdateExamPeriodRequestDTO": {
             "type": "object",
+            "required": [
+                "version"
+            ],
             "properties": {
                 "description": {
                     "type": "string"
@@ -8618,11 +8792,18 @@ const docTemplate = `{
                 "start_date": {
                     "description": "YYYY-MM-DD",
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
         "request.UpdateExamSessionRequestDTO": {
             "type": "object",
+            "required": [
+                "version"
+            ],
             "properties": {
                 "capacity": {
                     "type": "integer",
@@ -8658,6 +8839,10 @@ const docTemplate = `{
                         "afternoon",
                         "evening"
                     ]
+                },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             }
         },
@@ -8687,11 +8872,15 @@ const docTemplate = `{
                     "type": "string",
                     "enum": [
                         "cccd",
-                        "passport"
+                        "passport",
+                        "birth_certificate"
                     ]
                 },
                 "front_image_url": {
                     "type": "string"
+                },
+                "guardian": {
+                    "$ref": "#/definitions/request.GuardianInfoRequestDTO"
                 },
                 "issue_date": {
                     "description": "YYYY-MM-DD",
@@ -8764,6 +8953,31 @@ const docTemplate = `{
                 }
             }
         },
+        "response.AffectedUnder14CandidateDTO": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "integer"
+                },
+                "candidate_id": {
+                    "type": "integer"
+                },
+                "exam_session_id": {
+                    "type": "integer"
+                },
+                "full_name": {
+                    "type": "string"
+                },
+                "new_exam_date": {
+                    "description": "YYYY-MM-DD",
+                    "type": "string"
+                },
+                "supplement_deadline": {
+                    "description": "YYYY-MM-DD (new_exam_date - 3 days)",
+                    "type": "string"
+                }
+            }
+        },
         "response.AsyncJobResponseDTO": {
             "type": "object",
             "properties": {
@@ -8817,6 +9031,9 @@ const docTemplate = `{
                 "front_image_url": {
                     "type": "string"
                 },
+                "guardian": {
+                    "$ref": "#/definitions/response.GuardianResponseDTO"
+                },
                 "id": {
                     "type": "integer"
                 },
@@ -8837,6 +9054,9 @@ const docTemplate = `{
                 },
                 "verification_status": {
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer"
                 },
                 "ward_id": {
                     "type": "integer"
@@ -8919,6 +9139,9 @@ const docTemplate = `{
                 },
                 "updated_at": {
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer"
                 }
             }
         },
@@ -8984,6 +9207,9 @@ const docTemplate = `{
                 },
                 "stored_status": {
                     "type": "string"
+                },
+                "version": {
+                    "type": "integer"
                 }
             }
         },
@@ -9017,6 +9243,44 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "session_id": {
+                    "type": "integer"
+                }
+            }
+        },
+        "response.GuardianResponseDTO": {
+            "type": "object",
+            "properties": {
+                "authorization_doc_url": {
+                    "type": "string"
+                },
+                "back_image_url": {
+                    "type": "string"
+                },
+                "candidate_id": {
+                    "type": "integer"
+                },
+                "email": {
+                    "type": "string"
+                },
+                "front_image_url": {
+                    "type": "string"
+                },
+                "full_name": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "id_number": {
+                    "type": "string"
+                },
+                "phone": {
+                    "type": "string"
+                },
+                "relationship": {
+                    "type": "string"
+                },
+                "version": {
                     "type": "integer"
                 }
             }
@@ -9159,6 +9423,12 @@ const docTemplate = `{
         "response.RescheduleExamPeriodResponseDTO": {
             "type": "object",
             "properties": {
+                "affected_under14_candidates": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/response.AffectedUnder14CandidateDTO"
+                    }
+                },
                 "candidates_alerted": {
                     "type": "integer"
                 },

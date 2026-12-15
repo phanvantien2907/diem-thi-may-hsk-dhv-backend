@@ -308,6 +308,12 @@ func TestAdminRescheduleExamPeriod_KeepsStatusAndShiftsChildren(t *testing.T) {
 	mock.ExpectExec(`UPDATE exam_sessions\s+SET exam_session_date = COALESCE`).
 		WithArgs(3, newStart, nil, int64(11)).
 		WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectQuery(`SELECT DISTINCT ON \(c\.candidate_id\)`).
+		WithArgs(int64(11)).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"candidate_id", "candidate_account_id", "candidate_full_name",
+			"exam_session_id", "exam_session_date", "candidate_document_id",
+		}))
 	mock.ExpectExec(`INSERT INTO notifications`).
 		WithArgs("Đợt thi tháng 6", newStart.Format("02/01/2006"), "Mưa bão ảnh hưởng địa điểm thi", int64(11)).
 		WillReturnResult(sqlmock.NewResult(0, 5))

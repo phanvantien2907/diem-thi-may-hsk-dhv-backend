@@ -39,6 +39,7 @@ func ToCandidateResponseDTO(e entities.CandidateEntity) response.CandidateRespon
 		Nationality:       e.CandidateNationality,
 		MotherTongue:      e.CandidateMotherTongue,
 		ChineseStudyYears: e.CandidateChineseStudyYears,
+		IsUnder14:         IsUnder14OnDate(e.CandidateDOB, NowVietnam()),
 		Version:           e.Version,
 	}
 }
@@ -58,6 +59,7 @@ func ToAdminCandidateResponseDTO(e entities.CandidateEntity) response.AdminCandi
 		Nationality:       e.CandidateNationality,
 		MotherTongue:      e.CandidateMotherTongue,
 		ChineseStudyYears: e.CandidateChineseStudyYears,
+		IsUnder14:         IsUnder14OnDate(e.CandidateDOB, NowVietnam()),
 		Version:           e.Version,
 	}
 }
@@ -146,5 +148,61 @@ func ToPortraitValidationResponseDTO(res *PortraitValidationResult) response.Por
 		Reasons:           reasons,
 		RejectionReason:   res.RejectionReason,
 	}
+}
+
+// ToGuardianResponseDTO maps a CandidateGuardianEntity to its candidate-facing DTO.
+func ToGuardianResponseDTO(e entities.CandidateGuardianEntity) response.GuardianResponseDTO {
+	return response.GuardianResponseDTO{
+		ID:                  e.GuardianID,
+		CandidateID:         e.GuardianCandidateID,
+		FullName:            e.GuardianFullName,
+		Relationship:        string(e.GuardianRelationship),
+		IDNumber:            e.GuardianIDNumber,
+		Phone:               e.GuardianPhone,
+		Email:               e.GuardianEmail,
+		FrontImageURL:       e.GuardianFrontImageURL,
+		BackImageURL:        e.GuardianBackImageURL,
+		AuthorizationDocURL: e.GuardianAuthorizationDocURL,
+		Version:             e.Version,
+	}
+}
+
+// ToAdminGuardianResponseDTO maps a CandidateGuardianEntity to its unlocked admin DTO.
+func ToAdminGuardianResponseDTO(e entities.CandidateGuardianEntity) response.AdminGuardianResponseDTO {
+	hasFront := strings.TrimSpace(e.GuardianFrontImageURL) != ""
+	hasBack := strings.TrimSpace(e.GuardianBackImageURL) != ""
+	hasAuthDoc := e.GuardianAuthorizationDocURL != nil && strings.TrimSpace(*e.GuardianAuthorizationDocURL) != ""
+	manualAgeCheck, _ := CheckGuardianAgeFromID(e.GuardianIDNumber, NowVietnam())
+	return response.AdminGuardianResponseDTO{
+		ID:                     e.GuardianID,
+		CandidateID:            e.GuardianCandidateID,
+		FullName:               e.GuardianFullName,
+		Relationship:           string(e.GuardianRelationship),
+		IDNumber:               e.GuardianIDNumber,
+		Phone:                  e.GuardianPhone,
+		Email:                  e.GuardianEmail,
+		FrontImageURL:          e.GuardianFrontImageURL,
+		BackImageURL:           e.GuardianBackImageURL,
+		AuthorizationDocURL:    e.GuardianAuthorizationDocURL,
+		HasFrontImage:          hasFront,
+		HasBackImage:           hasBack,
+		HasAuthorizationDoc:    hasAuthDoc,
+		PiiLocked:              false,
+		AgeManualCheckRequired: manualAgeCheck,
+		Version:                e.Version,
+	}
+}
+
+// ToAdminMaskedGuardianResponseDTO masks guardian ID number, phone, and withholds all
+// guardian image URLs until the admin unlocks the Zero-Trust 6-Digit PII PIN Gateway.
+func ToAdminMaskedGuardianResponseDTO(e entities.CandidateGuardianEntity) response.AdminGuardianResponseDTO {
+	dto := ToAdminGuardianResponseDTO(e)
+	dto.IDNumber = MaskDocumentNumber(dto.IDNumber)
+	dto.Phone = MaskPhoneNumber(dto.Phone)
+	dto.FrontImageURL = ""
+	dto.BackImageURL = ""
+	dto.AuthorizationDocURL = nil
+	dto.PiiLocked = true
+	return dto
 }
 

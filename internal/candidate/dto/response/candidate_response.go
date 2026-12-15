@@ -16,5 +16,6 @@ type CandidateResponseDTO struct {
 	Nationality       string    `json:"nationality"`
 	MotherTongue      *string   `json:"mother_tongue,omitempty"`
 	ChineseStudyYears *int16    `json:"chinese_study_years,omitempty"`
+	IsUnder14         bool      `json:"is_under_14"`
 	Version           int       `json:"version"`
 }

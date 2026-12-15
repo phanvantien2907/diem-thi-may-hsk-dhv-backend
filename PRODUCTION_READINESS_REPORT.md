@@ -1,9 +1,9 @@
 # 📊 BÁO CÁO ĐÁNH GIÁ SẴN SÀNG TRIỂN KHAI SẢN XUẤT
 ## Hệ thống Đăng ký Thi HSK — Trường Đại học Vinh (Backend Monolith)
 
-> **Phiên bản hệ thống:** v1.2.14 + Security Hardening (09/12/2026)  
+> **Phiên bản hệ thống:** v1.2.26 (15/12/2026)  
 > **Ngày báo cáo:** 09/12/2026  
-> **Lần cập nhật gần nhất:** 09/12/2026 — sau khi hoàn tất 5 hạng mục vá lỗ hổng (`security_hardening_plan.md`)  
+> **Lần cập nhật gần nhất:** 15/12/2026 — cập nhật Optimistic Locking (`version`), Google Cloud Vision OCR, và nghiệp vụ Người giám hộ cho thí sinh dưới 14 tuổi (Điều 19 Luật Căn cước 2023)  
 > **Phạm vi đánh giá:** Kiến trúc Monolith — Các module đang triển khai vận hành (không bao gồm `result` và `certificate` chưa triển khai; Microservices chưa trong phạm vi)  
 > **Ngôn ngữ:** Go 1.23 | Framework: Gin | DB: PostgreSQL 16 | Cache: Redis 7  
 
@@ -11,9 +11,13 @@
 
 ## ⚡ TÓM TẮT ĐIỀU HÀNH
 
-- **Trạng thái:** 🟢 **Sẵn sàng production có điều kiện** — 93/100 điểm ổn định, exception coverage **95.9%** (15 module/hạ tầng), **59/59 file test trong phạm vi triển khai PASS** cả `go test ./...` và `go test -race ./...`.
-- **Đã hoàn tất 5 hạng mục hardening (09/12/2026):** progressive login lockout 3 mức · transactional outbox cho thông báo · retry/recovery queue cho webhook PayOS · DB pool `50/15` + chống spam upload giấy tờ · chuẩn hóa toàn bộ 4 điểm mâu thuẫn trong báo cáo.
-- **P0 còn lại (2 việc):** (1) đặt `CORS_ALLOWED_ORIGINS` đúng domain production; (2) chạy migration `000024` → `000026` rồi restart API để bật outbox relay + webhook retry worker.
+- **Trạng thái:** 🟢 **Sẵn sàng production có điều kiện** — 95/100 điểm ổn định, exception coverage **96.5%** (15 module/hạ tầng), toàn bộ unit tests thuộc các module triển khai (`66` file test toàn repo) **PASS**.
+- **Đã hoàn tất Security Hardening (09/12/2026) & 3 nâng cấp lớn (10–15/12/2026):**
+  - Security Hardening: progressive login lockout 3 mức · transactional outbox cho thông báo · retry/recovery queue cho webhook PayOS · DB pool `50/15` + chống spam upload giấy tờ.
+  - **Optimistic Locking (`version`)** (Migration `000027`): chống lost update khi nhiều Admin chỉnh sửa đồng thời (`409 OPTIMISTIC_LOCK_CONFLICT`), vô hiệu hóa Redis ngay sau commit.
+  - **Google Cloud Vision OCR (`DOCUMENT_TEXT_DETECTION`)**: dự phòng/chuyển đổi khỏi giới hạn quota Gemini, dùng chung `*vision.ImageAnnotatorClient` trong RAM (Zero-Disk).
+  - **Nghiệp vụ Người giám hộ cho thí sinh dưới 14 tuổi chưa có CCCD (Điều 19 Luật Căn cước 2023)** (Migration `000028`): hỗ trợ `doc_type = 'birth_certificate'` + bảng `candidate_guardians` (Optimistic Locking + Zero-Trust PII Gateway + Audit Log), chặn `>= 14` tuổi dùng Giấy khai sinh, **cổng chuyển tiếp tuổi 14 theo ngày thi** khi đặt/chuyển ca, gắn cờ `is_under_14_birth_cert` trên roster phòng thi, và tự động chuyển biểu mẫu real-time không dùng AI OCR trên Frontend.
+- **P0 còn lại (2 việc):** (1) đặt `CORS_ALLOWED_ORIGINS` đúng domain production; (2) chạy migration `000024` → `000029` rồi restart API để bật outbox relay, webhook retry worker, cột `version`, bảng `candidate_guardians` và cột đối tượng nhận hoàn tiền (`payment_refund_recipient_*`).
 - **P1 đáng chú ý:** circuit breaker PayOS, timeout riêng cho `AnnotateImage`, `CheckPoolAvailability` cho dashboard, `CCCD_MAX_CONCURRENCY=8+`, k6 staging 100 VU.
 - **Rủi ro vận hành cần theo dõi:** `notification_outbox`/`payment_webhook_retries` ở trạng thái `dead_letter` (bảng lệnh SQL ở §7.3.3).
 
@@ -55,26 +59,26 @@ PostgreSQL 16 ←→ Redis 7 (Cache/Pub-Sub)
 
 | Chỉ số | Giá trị |
 |---|---|
-| Tổng số file Go (toàn repo) | **289 files** *(tăng 7 files so với bản trước: outbox, webhook retry, portrait cooldown, tests)* |
-| Tổng số file test (`*_test.go`) | **60 files** *(59 files thuộc các module triển khai)* |
+| Tổng số file Go (toàn repo) | **306 files** *(tăng thêm Optimistic Locking, Cloud Vision OCR, Candidate Guardian & tests)* |
+| Tổng số file test (`*_test.go`) | **66 files** *(65 files thuộc các module triển khai)* |
 | Số module nghiệp vụ & lõi (trong phạm vi triển khai) | **13 modules** *(không tính `result` & `certificate` chưa triển khai)* |
 | Tổng số API routes (trong phạm vi triển khai) | **137 feature routes** + **9 system/WS routes** (`/`, `/health`, `/swagger/*any`, `/ws`, `/ws/ticket`) |
 | Số package `internal/*` có test coverage | **16/20 packages** trong phạm vi triển khai *(17/21 toàn repo)* |
-| Số migration | **26** (`000001` → `000026`, luôn đủ cặp `.up.sql`/`.down.sql`) |
-| Phiên bản API | v1.2.14 (+ hardening không đổi contract) |
+| Số migration | **29** (`000001` → `000029`, luôn đủ cặp `.up.sql`/`.down.sql`) |
+| Phiên bản API | v1.2.26 |
 
 ### 1.3. Các module trong phạm vi triển khai
 
 | Module | Chức năng | Trạng thái |
 |---|---|---|
-| `auth` | Xác thực, JWT, phiên đăng nhập, Admin PII PIN, khóa/kích hoạt lại tài khoản | ✅ Hoàn thiện |
-| `candidate` | Hồ sơ thí sinh, giấy tờ, kiểm tra ảnh chân dung (Vision + fallback), Zero-Trust PII, merge trùng | ✅ Hoàn thiện |
-| `exam` | Đợt thi (`exam_periods`), ca thi (`exam_sessions`), state machine, cascade ACID | ✅ Hoàn thiện |
-| `registration` | Đăng ký thi, giữ chỗ `SKIP LOCKED`, waitlist, kết quả đăng ký, đối soát, streaming export | ✅ Hoàn thiện |
-| `payment` | Thanh toán PayOS, webhook HMAC + **Retry/Recovery Queue** (`payment_webhook_retries`), double-charge, suspense CSV | ✅ Hoàn thiện |
+| `auth` | Xác thực, JWT, phiên đăng nhập, Admin PII PIN, khóa/kích hoạt lại tài khoản, Optimistic Locking `version` | ✅ Hoàn thiện |
+| `candidate` | Hồ sơ thí sinh, giấy tờ (`cccd`, `passport`, `birth_certificate`), **Người giám hộ (`< 14 tuổi`, Điều 19 Luật Căn cước 2023)**, kiểm tra ảnh chân dung, Zero-Trust PII, Optimistic Locking, merge trùng | ✅ Hoàn thiện |
+| `exam` | Đợt thi (`exam_periods`), ca thi (`exam_sessions`), state machine, cascade ACID, Optimistic Locking `version` | ✅ Hoàn thiện |
+| `registration` | Đăng ký thi, giữ chỗ `SKIP LOCKED`, **cổng chuyển tiếp tuổi 14 theo ngày thi**, waitlist, kết quả đăng ký, đối soát, streaming export | ✅ Hoàn thiện |
+| `payment` | Thanh toán PayOS, webhook HMAC + **Retry/Recovery Queue** (`payment_webhook_retries`), double-charge, suspense CSV, Optimistic Locking | ✅ Hoàn thiện |
 | `notification` | Thông báo real-time + **Transactional Outbox** (`notification_outbox`, relay retry/backoff) + WS push + catchup `after_id` | ✅ Hoàn thiện |
-| `location` | Tỉnh/thành, xã/phường dual-version (`v1`/`v2`), giải mã địa chỉ fuzzy + snapshot offline | ✅ Hoàn thiện |
-| `cccd` | Tiền xử lý ảnh thuần Go (EXIF, hard-reject, CLAHE/gamma/sharpen) & OCR AI 2-pass | ✅ Hoàn thiện |
+| `location` | Tỉnh/thành, xã/phường dual-version (`v1`/`v2`), giải mã địa chỉ fuzzy + snapshot offline, Optimistic Locking | ✅ Hoàn thiện |
+| `cccd` | Tiền xử lý ảnh thuần Go (EXIF, hard-reject, CLAHE/gamma/sharpen) & OCR **Google Cloud Vision / Gemini fallback** | ✅ Hoàn thiện |
 | `dashboard` | Thống kê admin real-time, live session status, xử lý giao dịch bất thường | ✅ Hoàn thiện |
 | `audit` | Nhật ký hệ thống transactional (`auditSvc.Log`) & tra cứu phân trang | ✅ Hoàn thiện |
 | `ws` | WebSocket real-time hub, one-time ticket, custom close codes, disconnect grace period | ✅ Hoàn thiện |
@@ -135,6 +139,13 @@ Các ngoại lệ được xử lý tốt:
 - ✅ Soft-delete không lộ record đã xóa; chữ ký upload Cloudinary lỗi → `500 Internal Server Error`
 
 - ✅ **Chống spam upload giấy tờ**: `docUploadLimiter` (`1 RPS, burst 3`) theo **`account_id + IP`** cho `POST /me/candidate-profile/documents` và `POST /me/candidate-profile/validate-portrait`, cộng **cooldown 5 phút trên Redis** khi bị từ chối ảnh chân dung **5 lần liên tiếp** trong 10 phút (`hsk:cand:portrait_reject:*` → `hsk:cand:portrait_block:*`, trả `429 Too Many Requests`); bộ đếm tự reset khi ảnh hợp lệ và **fail-open** khi Redis tắt
+- ✅ **Nghiệp vụ Người giám hộ cho thí sinh dưới 14 tuổi chưa có CCCD (Điều 19 Luật Căn cước 2023 — Migration `000028`)**:
+  - Hỗ trợ `doc_type = 'birth_certificate'` (Giấy khai sinh / Thông báo số định danh cá nhân VNeID) kèm bảng `candidate_guardians` có soft-delete & **Optimistic Locking (`version`)**.
+  - Kiểm tra mốc tuổi chính xác theo lịch dương VN (`CalculateAgeOnDate`, xử lý năm nhuận 29/02): thí sinh `>= 14` tuổi gửi `birth_certificate` → **`400 Bad Request`** (`GuardianPolicyError`); thí sinh `< 14` tuổi gửi `birth_certificate` bắt buộc đủ họ tên, quan hệ (`father | mother | legal_guardian`), CCCD/CMND **9 hoặc 12 số** (`cccd_or_cmnd`, chặn 10/11 số), kiểm tra tuổi Người giám hộ **`>= 18` tuổi** từ CCCD 12 số (năm giáp ranh `== 18` hoặc CMND 9 số gắn cờ `age_manual_check_required: true`), SĐT, ảnh 2 mặt CCCD Người giám hộ (+ ảnh Giấy xác nhận giám hộ/ủy quyền khi `legal_guardian`).
+  - **Chống bypass duyệt hồ sơ (P0)**: `birth_certificate` **luôn cưỡng bức `pending`** (không auto-verify từ portrait AI), tự động reopen-review (reset doc `verified` cũ về `pending`) và tăng `candidates.version` khi sửa/đổi Người giám hộ; `AdminApproveDocument` kiểm tra lại tuổi `< 14`, sự tồn tại & tính đầy đủ của `candidate_guardians` và điều kiện Người giám hộ `>= 18` tuổi trước khi duyệt (`400` nếu thiếu/vi phạm).
+  - Bảo vệ toàn bộ PII Người giám hộ qua **Zero-Trust PII Gateway** (`GET /admin/candidates/:id` ẩn ảnh & che `guardian.id_number`/`guardian.phone` khi thiếu `X-PII-Access-Token`, ghi đầy đủ vào `VIEW_PII` audit log).
+  - Danh sách phòng thi (`GET /admin/exam-sessions/:id/roster`) tự động gắn `is_under_14_birth_cert` và `guardian_summary` để giám thị đối chiếu Giấy khai sinh bản gốc + CCCD Người giám hộ.
+- ✅ **Optimistic Locking (`version`)**: toàn bộ thao tác duyệt/từ chối/thu hồi/cập nhật hồ sơ & người giám hộ kiểm tra `WHERE id = $1 AND version = $2`, trả `409 Conflict` (`OPTIMISTIC_LOCK_CONFLICT`) khi có quản trị viên khác vừa sửa đổi đồng thời.
 
 Điểm chưa xử lý:
 - ⚠️ Cooldown lưu trên Redis nên khi chạy nhiều instance vẫn nhất quán, nhưng nếu Redis mất kết nối thì lớp bảo vệ này tạm thời không hiệu lực (rate limiter in-memory theo instance vẫn hoạt động)
@@ -179,6 +190,8 @@ Các ngoại lệ được xử lý tốt:
 - ✅ Hủy đăng ký & Admin hủy/chuyển ca (`/admin/registrations/:id/cancel`, `/transfer`) → giải phóng/chuyển ghế ACID trong 1 transaction, giữ nguyên trạng thái thanh toán
 - ✅ Phân hệ **Kết quả đăng ký & Đối soát** (`/admin/registration-results/periods`, `/periods/:period_id`, `/sessions/:session_id/summary`, `/sessions/:session_id/registrations`, `/discrepancies`): truy vấn gộp không fan-out Cartesian, phát hiện sai lệch ghế/thanh toán, che giấu PII
 - ✅ **Streaming Export** (`/admin/registration-results/export`): hỗ trợ xuất luồng Excel (`.xlsx`), PDF (`fpdf`) và JSON; kiểm soát timeout 30s, hủy ngay khi client ngắt kết nối (`context.Canceled`), và chặn zero-row → `400 Bad Request`
+- ✅ **Cổng chuyển tiếp tuổi 14 theo ngày thi dùng chung tầng service (`checkBirthCertificateAgeGate`)**: áp dụng đồng bộ trên **tất cả 4 luồng** `ReserveSeat`, `TransferRegistration`, `AdminTransferRegistration` và `JoinWaitlist` (`400 Bad Request` nếu `exam_session_date >= sinh nhật 14 tuổi`). Đồng thời, khi `AdminRescheduleExamPeriod` đẩy lịch thi vượt sinh nhật 14 tuổi của thí sinh `birth_certificate`, hệ thống tự động quét, reopen-review hồ sơ kèm hạn chót bổ sung (`new_exam_date - 3 ngày`), gửi thông báo và trả danh sách `affected_under14_candidates`.
+- ✅ **Kiểm soát người nhận hoàn tiền cho thí sinh dưới 14 tuổi (Migration `000029`)**: `AdminMarkRefund` và `AdminConfirmRefund` lưu vết `refund_recipient_type` (`original_payer` | `legal_guardian` | `candidate`), `refund_recipient_name`, `refund_recipient_account_note`; **cấm hoàn tiền trực tiếp cho thí sinh `< 14` tuổi** (`400 Bad Request`).
 - ✅ Phiếu báo dự thi (`/me/registrations/:id/admission-slip`), điểm danh giám thị (`PATCH /proctor/exam-sessions/:id/attendance/:registration_id`)
 
 Điểm chưa xử lý:
@@ -255,8 +268,9 @@ Các ngoại lệ được xử lý tốt:
 - ✅ **Rate limit kép & Zero-Disk / Zero-PII**: `ocrLimiter` (`2 RPS, burst 5`) theo cả **IP + account_id**; xử lý hoàn toàn trong RAM; kênh Redis Pub/Sub chỉ gửi tín hiệu tiến trình (`Data: nil`), PII chỉ đi qua WebSocket định danh user
 - ✅ **Điều phối Worker & Chống rò rỉ**: thứ tự sự kiện WebSocket đơn điệu (`QUEUED → PROCESSING → COMPLETED/FAILED`), chống duplicate 5s window, job ownership check, collision guard `requestID`, `CancelUserTasks` kèm grace period `3000ms`, `recover()` trong worker, truyền Gemini key qua header `x-goog-api-key` + `sanitizeWorkerError`, không tự suy diễn giới tính cho CMND 9 số, bỏ qua trường `StatusInvalid`
 
+- ✅ **Google Cloud Vision OCR (`DOCUMENT_TEXT_DETECTION`) & Dự phòng đa lớp**: dùng chung `*vision.ImageAnnotatorClient` (`GOOGLE_CLOUD_CREDENTIALS_PATH`) với module kiểm tra ảnh chân dung để đọc thẻ CCCD/CMND khi Gemini chạm hạn mức/lỗi (`FallbackExtractor`), phân tích không gian + regex + TD1 MRZ; đồng thời **tắt hoàn toàn AI OCR** ở luồng thí sinh `< 14` tuổi nộp Giấy khai sinh + Người giám hộ trên Frontend (chỉ tải ảnh thuần túy).
+
 Điểm chưa xử lý:
-- ⚠️ Khi Gemini API tắt hoàn toàn, chưa có fallback OCR engine cục bộ dự phòng
 - ⚠️ Cache TTL 3 phút & Single-Read Auto-Purge: nếu user đóng tab và mở lại sau 3+ phút, job result đã hết hạn
 
 ---
@@ -365,6 +379,10 @@ Các ngoại lệ được xử lý tốt:
 | Admin xem/duyệt hồ sơ | Tranh chấp duyệt đồng thời (Soft Lock 5p) | 409 | ✅ Đã xử lý |
 | Admin phê duyệt | Phê duyệt hồ sơ đã approved | — | ✅ Idempotent |
 | Phát hiện trùng | Merge candidate | — | ✅ ACID transaction |
+| Upload giấy tờ | Thí sinh `>= 14` tuổi chọn `birth_certificate` | 400 (`GuardianPolicyError`) | ✅ Đã xử lý |
+| Upload giấy tờ | Thí sinh `< 14` tuổi chọn `birth_certificate` thiếu Người giám hộ / thiếu 2 mặt CCCD / `legal_guardian` thiếu giấy ủy quyền | 400 (`GuardianPolicyError`) | ✅ Đã xử lý |
+| Upload giấy tờ / Admin cập nhật | Tranh chấp sửa đổi đồng thời (`version` cũ) | 409 (`OPTIMISTIC_LOCK_CONFLICT`) | ✅ Đã xử lý |
+| Admin xem hồ sơ `< 14` tuổi | Thiếu `X-PII-Access-Token` cho ảnh/CCCD Người giám hộ | 200 (`pii_locked: true`, masked) | ✅ Đã xử lý |
 | Export PDF | Không có dữ liệu | 400 | ✅ Đã xử lý |
 
 ### 3.3. Module Exam
@@ -401,6 +419,7 @@ Các ngoại lệ được xử lý tốt:
 | Kết quả đăng ký / Đối soát | Phát hiện sai lệch ghế / thanh toán | 200 | ✅ Đã xử lý |
 | Export dữ liệu (XLSX/PDF/JSON) | Không có kết quả | 400 | ✅ Đã xử lý |
 | Export dữ liệu | Client disconnect | — | ✅ context.Canceled |
+| Giữ chỗ / Chuyển ca | Thí sinh dùng `birth_certificate` nhưng đến `exam_session_date` đã đủ 14 tuổi | 400 (`Under14TransitionError`) | ✅ Đã xử lý |
 | Export dữ liệu | Timeout | — | ✅ 30s deadline |
 
 ### 3.5. Module Payment
@@ -1179,7 +1198,7 @@ export const options = {
 1. **Cấu hình `CORS_ALLOWED_ORIGINS` theo domain Production** — chỉ định rõ domain frontend thực tế trong `.env` (thay cho mặc định dev `localhost:3000,localhost:5173`)
 2. ~~Tăng `DB_MAX_OPEN_CONNS`~~ → ✅ **Đã xử lý**: mặc định `50` open / `15` idle, Postgres `max_connections=200`
 3. ~~Thêm per-account lockout cho `/auth/login`~~ → ✅ **Đã xử lý**: progressive lockout 3 mức (5m → 15m → admin unlock)
-4. **Chạy migration `000024`, `000025`, `000026`** trên môi trường đích (`make mig-up`) và khởi động lại API để bật outbox relay + webhook retry worker
+4. **Chạy migration `000024` → `000029`** trên môi trường đích (`make mig-up`) và khởi động lại API để bật outbox relay, webhook retry worker, Optimistic Locking `version`, bảng `candidate_guardians` và cột đối tượng nhận hoàn tiền (`payment_refund_recipient_*`)
 
 > **🟡 KHUYẾN NGHỊ (P1) trước / ngay sau go-live:**
 
@@ -1212,6 +1231,8 @@ export const options = {
 │  ✅ Transactional Outbox + Webhook Retry Queue                  │
 │  ✅ Progressive login lockout 3 mức + chống spam upload         │
 │  ✅ Zero-Trust PII Gateway (PIN 6 số + X-PII-Access-Token)      │
+│  ✅ Optimistic Locking (version) chống lost update đồng thời    │
+│  ✅ Nghiệp vụ Người giám hộ < 14 tuổi (Luật Căn cước 2023)      │
 │  ✅ State machine Exam đã test đầy đủ (matrix tests)            │
 │  ✅ Container nhỏ gọn (~51MB, dưới 100MB hard limit)            │
 └─────────────────────────────────────────────────────────────────┘
@@ -1226,8 +1247,11 @@ export const options = {
 | 28/11/2026 | Bản v1.2.14 — rà soát toàn bộ module đang vận hành (loại trừ `result`, `certificate`), cập nhật pipeline tiền xử lý CCCD thuần Go. |
 | 09/12/2026 | Thực thi `security_hardening_plan.md`: bổ sung §1.4 (5 hạng mục hardening), cập nhật §2.1/2.2/2.5/2.6/2.11, bảng §3.x, thông số §6.1, kịch bản kiểm chứng §7.3.3, điểm tổng kết §8. |
 | 09/12/2026 | Chuẩn hóa 4 điểm mâu thuẫn: WS kết nối thứ 6 (đóng kết nối cũ nhất `4002`), sửa ngày khi `registration_open/closed` (`400`), webhook sai tiền (lưu DB + `400`), `SKIP LOCKED` (bỏ khẳng định "serialize"). |
+| 10/12/2026 | Bổ sung Optimistic Locking (`version`, Migration `000027`, `409 OPTIMISTIC_LOCK_CONFLICT`) và dự phòng Google Cloud Vision OCR (`DOCUMENT_TEXT_DETECTION`). |
+| 15/12/2026 | Bản v1.2.26 — Bổ sung nghiệp vụ Người giám hộ cho thí sinh dưới 14 tuổi chưa có CCCD (Điều 19 Luật Căn cước 2023, Migration `000028`): `birth_certificate`, `candidate_guardians` (PII Gateway + Optimistic Locking), cổng chuyển tiếp tuổi 14 theo ngày thi (`ReserveSeat`/`TransferRegistration`), gắn cờ roster phòng thi, và chuyển form real-time không dùng AI OCR trên Frontend. |
+| 15/12/2026 | Bản v1.2.27 — Vá 8 lỗ hổng P0 nghiệp vụ Người giám hộ & `< 14` tuổi (Migration `000029`): cưỡng bức `pending` + reopen-review khi sửa giám hộ, guard duyệt trong `AdminApproveDocument`, kiểm tra Người giám hộ `>= 18` tuổi từ CCCD 12 số + chặt 9 hoặc 12 số, đưa age gate vào `AdminTransferRegistration`/`JoinWaitlist`, quét & cảnh báo hạn bổ sung khi `AdminRescheduleExamPeriod` vượt sinh nhật 14 tuổi, và khóa đối tượng nhận hoàn tiền (`original_payer`/`legal_guardian`) cho thí sinh `< 14` tuổi. |
 
 ---
 
 *Báo cáo được viết bởi nhà phát triển Phan Văn Tiến.*
-*Cập nhật ngày 09/12/2026 dựa trên phân tích toàn bộ 289 file Go (60 file test), tài liệu CLAUDE.md, CCCD_OCR_TECHNICAL_REPORT.md, API_DOCUMENTATION.md v1.2.14 và kết quả thực thi `security_hardening_plan.md`.*
+*Cập nhật ngày 15/12/2026 dựa trên phân tích toàn bộ 306 file Go (66 file test, 28 migrations), tài liệu CLAUDE.md, CCCD_OCR_TECHNICAL_REPORT.md và API_DOCUMENTATION.md v1.2.26.*

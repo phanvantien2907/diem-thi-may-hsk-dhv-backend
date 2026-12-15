@@ -3,10 +3,29 @@
 > **Base URL:** `http://<host>:<port>/api/v1`
 > **Content-Type:** `application/json`
 > **Ngôn ngữ lỗi:** Tiếng Việt (tất cả thông báo lỗi trả về bằng Tiếng Việt)
-> **Phiên bản:** v1.2.25
-> **Cập nhật lần cuối:** 2026-12-10
+> **Phiên bản:** v1.2.27
+> **Cập nhật lần cuối:** 2026-12-15
 
 ## Changelog
+
+### v1.2.27 (2026-12-15)
+- 🛡️ **Vá 8 lỗ hổng P0 nghiệp vụ Người giám hộ & Thí sinh dưới 14 tuổi (Migration `000029`)**:
+  - **Chống bypass duyệt hồ sơ**: `UploadDocument` với `birth_certificate` luôn cưỡng bức `verification_status = 'pending'` (không auto-verify từ portrait AI), tự động reset hồ sơ `verified` cũ về `pending` và bump `candidates.version`. `AdminApproveDocument` bắt buộc kiểm tra lại tuổi `< 14`, hồ sơ `candidate_guardians` active đầy đủ ảnh 2 mặt (+ giấy ủy quyền nếu `legal_guardian`) và tuổi giám hộ `>= 18` trước khi duyệt (`400 Bad Request`).
+  - **Kiểm định tuổi Người giám hộ `>= 18` từ CCCD 12 số & chặt 9 hoặc 12 số**: giải mã năm sinh từ chữ số thứ 4–6 của CCCD 12 số (`< 18` → chặn `400`, năm giáp ranh `== 18` hoặc CMND 9 số → trả `age_manual_check_required: true` để Admin đối chiếu trên ảnh); khóa chặt 9 hoặc 12 số (chặn 10/11 số).
+  - **Cổng 14 tuổi dùng chung tầng service**: áp dụng cho cả `AdminTransferRegistration` và `JoinWaitlist` (bên cạnh `ReserveSeat`, `TransferRegistration`).
+  - **Dời lịch đợt thi (`AdminRescheduleExamPeriod`)**: tự động quét thí sinh `birth_certificate` có ngày thi mới vượt sinh nhật 14 tuổi, reopen-review kèm hạn chót bổ sung (`new_exam_date - 3 ngày`), gửi thông báo và trả `affected_under14_candidates`.
+  - **Hoàn tiền cho thí sinh dưới 14 tuổi (`AdminMarkRefund` / `AdminConfirmRefund`)**: bổ sung `refund_recipient_type` (`original_payer | legal_guardian | candidate`), `refund_recipient_name`, `refund_recipient_account_note`; cấm hoàn tiền trực tiếp cho thí sinh `< 14` tuổi (`400 Bad Request`).
+
+### v1.2.26 (2026-12-15)
+- 👨‍👩‍👧 **Hỗ trợ Người giám hộ cho thí sinh dưới 14 tuổi chưa có thẻ CCCD (Điều 19 Luật Căn cước 2023)**:
+  - Migration `000028_candidate_guardians`: mở rộng `candidate_documents.candidate_document_type` thêm `'birth_certificate'` (Giấy khai sinh / Thông báo số định danh cá nhân VNeID) và thêm bảng `candidate_guardians` (có soft-delete + Optimistic Locking `version`).
+  - `POST /api/v1/me/candidate-profile/documents`:
+    - Thí sinh **từ đủ 14 tuổi trở lên** (`CalculateAgeOnDate(dob, nowVN) >= 14`) gửi `doc_type = "birth_certificate"` → trả **`400 Bad Request`** (bắt buộc dùng `cccd` hoặc `passport`).
+    - Thí sinh **dưới 14 tuổi** gửi `doc_type = "birth_certificate"` → **bắt buộc** truyền đối tượng `guardian` (`full_name`, `relationship`: `father | mother | legal_guardian`, `id_number` 9/12 số, `phone`, `front_image_url`, `back_image_url`, và bắt buộc `authorization_doc_url` khi `relationship = "legal_guardian"`), upsert nguyên tử kèm `version` Optimistic Locking (`409 OPTIMISTIC_LOCK_CONFLICT` khi xung đột).
+  - **Cổng chuyển tiếp tuổi 14 khi đăng ký / chuyển ca thi (`POST /api/v1/me/registrations`, `POST /api/v1/me/registrations/:id/transfer`)**: nếu hồ sơ đang dùng `birth_certificate` nhưng `exam_session_date >= sinh nhật lần thứ 14` → trả **`400 Bad Request`** yêu cầu cập nhật CCCD/Hộ chiếu cá nhân trước ngày thi.
+  - **Zero-Trust PII Gateway (`GET /api/v1/admin/candidates/:id`)**: ẩn toàn bộ URL ảnh CCCD/giấy ủy quyền người giám hộ và che `guardian.id_number`, `guardian.phone` (`pii_locked: true`) nếu thiếu `X-PII-Access-Token`, đồng thời ghi đầy đủ trường PII người giám hộ vào `VIEW_PII` audit log.
+  - **Danh sách phòng thi (`GET /api/v1/admin/exam-sessions/:id/roster`)**: bổ sung `is_under_14_birth_cert` và `guardian_summary` giúp giám thị phòng thi nhận diện và đối chiếu Giấy khai sinh bản gốc + CCCD Người giám hộ.
+  - **Frontend React Router v7**: thêm lựa chọn `birth_certificate` (chỉ bật khi `< 14` tuổi), tách biệt hoàn toàn luồng OCR CCCD Người giám hộ (`guardianOcr`) khỏi hồ sơ thí sinh, và hiển thị khối duyệt Người giám hộ (3 yếu tố đối chiếu + khóa PIN 6 số) trên `CandidateDetailDialog`.
 
 ### v1.2.25 (2026-12-10)
 - 🛟 **Fallback sang Google Cloud Vision OCR khi Gemini lỗi (hết quota/503/timeout)**:

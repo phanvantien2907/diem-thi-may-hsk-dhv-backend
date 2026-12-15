@@ -22,6 +22,7 @@ import (
 	"github.com/hskvinh/backend/internal/audit"
 	auditreq "github.com/hskvinh/backend/internal/audit/dto/request"
 	auditenum "github.com/hskvinh/backend/internal/audit/enum"
+	"github.com/hskvinh/backend/internal/candidate"
 	"github.com/hskvinh/backend/internal/media"
 	"github.com/hskvinh/backend/internal/notification"
 	"github.com/hskvinh/backend/internal/payment/dto/request"
@@ -780,6 +781,71 @@ func (s *Service) AdminConfirmPaymentAs(ctx context.Context, paymentID, actorID 
 }
 
 // AdminMarkRefund marks a paid or cancelled payment for manual bank refund (status -> pending_refund).
+// RefundRecipientPolicyError is returned when a refund recipient violates under-14 protection rules
+// (e.g., attempting to refund directly to a candidate under 14 instead of original_payer or legal_guardian).
+type RefundRecipientPolicyError struct {
+	Message string
+}
+
+func (e *RefundRecipientPolicyError) Error() string { return e.Message }
+
+const (
+	RefundRecipientOriginalPayer = "original_payer"
+	RefundRecipientLegalGuardian = "legal_guardian"
+	RefundRecipientCandidate     = "candidate"
+)
+
+// ValidateRefundRecipientForCandidateAge enforces that refunds for under-14 candidates
+// MUST go to 'original_payer' or 'legal_guardian' with an explicit recipient name — NEVER 'candidate'.
+func ValidateRefundRecipientForCandidateAge(dob time.Time, recipientType, recipientName string) error {
+	rType := strings.TrimSpace(recipientType)
+	rName := strings.TrimSpace(recipientName)
+
+	if candidate.IsUnder14OnDate(dob, candidate.NowVietnam()) {
+		if rType != RefundRecipientOriginalPayer && rType != RefundRecipientLegalGuardian {
+			return &RefundRecipientPolicyError{
+				Message: "Thí sinh dưới 14 tuổi không được nhận hoàn tiền trực tiếp; vui lòng chọn hoàn về người thanh toán gốc (original_payer) hoặc Người giám hộ hợp pháp (legal_guardian)",
+			}
+		}
+		if rName == "" {
+			return &RefundRecipientPolicyError{
+				Message: "Vui lòng nhập họ tên người nhận hoàn tiền (người thanh toán gốc hoặc Người giám hộ hợp pháp) cho thí sinh dưới 14 tuổi",
+			}
+		}
+		return nil
+	}
+
+	if rType != "" && rType != RefundRecipientOriginalPayer && rType != RefundRecipientLegalGuardian && rType != RefundRecipientCandidate {
+		return &RefundRecipientPolicyError{
+			Message: "Loại người nhận hoàn tiền không hợp lệ (original_payer, legal_guardian, candidate)",
+		}
+	}
+	return nil
+}
+
+func (s *Service) validatePaymentRefundRecipientTx(ctx context.Context, tx *sql.Tx, regID int64, recipientType, recipientName string) error {
+	if regID <= 0 {
+		return nil
+	}
+	var dob time.Time
+	err := tx.QueryRowContext(ctx, `
+		SELECT c.candidate_dob
+		FROM exam_registrations er
+		JOIN candidates c ON c.candidate_id = er.exam_registration_candidate_id
+		WHERE er.exam_registration_id = $1
+		  AND er.exam_registration_is_deleted = FALSE
+		  AND c.candidate_is_deleted = FALSE`,
+		regID,
+	).Scan(&dob)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("payment: lookup candidate dob for refund recipient: %w", err)
+	}
+	return ValidateRefundRecipientForCandidateAge(dob, recipientType, recipientName)
+}
+
 func (s *Service) AdminMarkRefund(ctx context.Context, paymentID, actorID int64, req request.AdminMarkRefundRequestDTO) (response.AdminPaymentResponseDTO, error) {
 	if len(req.EvidenceURLs) == 0 {
 		return response.AdminPaymentResponseDTO{}, errors.New("Bắt buộc đính kèm ít nhất 1 hình ảnh bằng chứng")
@@ -824,6 +890,10 @@ func (s *Service) AdminMarkRefund(ctx context.Context, paymentID, actorID int64,
 		return response.AdminPaymentResponseDTO{}, errors.New("Giao dịch chưa đủ điều kiện đánh dấu hoàn tiền")
 	}
 
+	if err := s.validatePaymentRefundRecipientTx(ctx, tx, regID, req.RefundRecipientType, req.RefundRecipientName); err != nil {
+		return response.AdminPaymentResponseDTO{}, err
+	}
+
 	evidenceBytes, _ := json.Marshal(req.EvidenceURLs)
 	evidenceJSON := string(evidenceBytes)
 	refundAmount := amount
@@ -866,18 +936,30 @@ func (s *Service) AdminMarkRefund(ctx context.Context, paymentID, actorID int64,
 		UPDATE payments
 		SET payment_status = 'pending_refund', payment_evidence_urls = $2,
 		    payment_admin_note = $3, payment_refund_reason = $3,
-		    payment_refund_amount = $4, version = version + 1
-		WHERE payment_id = $1 AND version = $5`, paymentID, evidenceJSON, req.Reason, refundAmount, currentVersion); err != nil {
+		    payment_refund_amount = $4,
+		    payment_refund_recipient_type = COALESCE(NULLIF($6, ''), payment_refund_recipient_type),
+		    payment_refund_recipient_name = COALESCE(NULLIF($7, ''), payment_refund_recipient_name),
+		    payment_refund_recipient_account_note = COALESCE(NULLIF($8, ''), payment_refund_recipient_account_note),
+		    version = version + 1
+		WHERE payment_id = $1 AND version = $5`,
+		paymentID, evidenceJSON, req.Reason, refundAmount, currentVersion,
+		strings.TrimSpace(req.RefundRecipientType),
+		strings.TrimSpace(req.RefundRecipientName),
+		strings.TrimSpace(req.RefundRecipientAccountNote),
+	); err != nil {
 		return response.AdminPaymentResponseDTO{}, fmt.Errorf("payment: mark refund: %w", err)
 	}
 
 	oldVal, _ := json.Marshal(map[string]any{"status": status})
 	newVal, _ := json.Marshal(map[string]any{
-		"status":        "pending_refund",
-		"action":        "mark_refund",
-		"reason":        req.Reason,
-		"evidence_urls": req.EvidenceURLs,
-		"refund_amount": refundAmount,
+		"status":                        "pending_refund",
+		"action":                        "mark_refund",
+		"reason":                        req.Reason,
+		"evidence_urls":                 req.EvidenceURLs,
+		"refund_amount":                 refundAmount,
+		"refund_recipient_type":         req.RefundRecipientType,
+		"refund_recipient_name":         req.RefundRecipientName,
+		"refund_recipient_account_note": req.RefundRecipientAccountNote,
 	})
 	_ = s.auditSvc.Log(ctx, tx, auditreq.CreateAuditLogRequestDTO{
 		ActorAccountID: &actorID, Action: auditenum.AuditActionRefund.String(),
@@ -910,13 +992,17 @@ func (s *Service) AdminConfirmRefund(ctx context.Context, paymentID, actorID int
 	defer tx.Rollback() //nolint:errcheck
 
 	var status string
+	var regID int64
 	var refundAmount sql.NullInt64
-	var existingBankRef sql.NullString
+	var existingBankRef, existingRecipientType, existingRecipientName sql.NullString
 	var currentVersion int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT payment_status, payment_refund_amount, payment_refund_bank_ref, version
+		SELECT payment_status, payment_exam_registration_id, payment_refund_amount, payment_refund_bank_ref,
+		       payment_refund_recipient_type, payment_refund_recipient_name, version
 		FROM payments
-		WHERE payment_id = $1 AND payment_is_deleted = FALSE FOR UPDATE`, paymentID).Scan(&status, &refundAmount, &existingBankRef, &currentVersion); errors.Is(err, sql.ErrNoRows) {
+		WHERE payment_id = $1 AND payment_is_deleted = FALSE FOR UPDATE`, paymentID).Scan(
+		&status, &regID, &refundAmount, &existingBankRef, &existingRecipientType, &existingRecipientName, &currentVersion,
+	); errors.Is(err, sql.ErrNoRows) {
 		return response.AdminPaymentResponseDTO{}, errors.New("Không tìm thấy giao dịch")
 	} else if err != nil {
 		return response.AdminPaymentResponseDTO{}, fmt.Errorf("payment: confirm refund lock: %w", err)
@@ -939,6 +1025,18 @@ func (s *Service) AdminConfirmRefund(ctx context.Context, paymentID, actorID int
 		return response.AdminPaymentResponseDTO{}, errors.New("Giao dịch không ở trạng thái chờ hoàn tiền (pending_refund)")
 	}
 
+	effectiveRecipientType := strings.TrimSpace(req.RefundRecipientType)
+	if effectiveRecipientType == "" {
+		effectiveRecipientType = strings.TrimSpace(existingRecipientType.String)
+	}
+	effectiveRecipientName := strings.TrimSpace(req.RefundRecipientName)
+	if effectiveRecipientName == "" {
+		effectiveRecipientName = strings.TrimSpace(existingRecipientName.String)
+	}
+	if err := s.validatePaymentRefundRecipientTx(ctx, tx, regID, effectiveRecipientType, effectiveRecipientName); err != nil {
+		return response.AdminPaymentResponseDTO{}, err
+	}
+
 	evidenceBytes, _ := json.Marshal(req.EvidenceURLs)
 	evidenceJSON := string(evidenceBytes)
 
@@ -949,18 +1047,27 @@ func (s *Service) AdminConfirmRefund(ctx context.Context, paymentID, actorID int
 		    payment_refund_bank_ref = $3,
 		    payment_refunded_at = NOW(),
 		    payment_admin_note = COALESCE(NULLIF($4, ''), payment_admin_note),
+		    payment_refund_recipient_type = COALESCE(NULLIF($6, ''), payment_refund_recipient_type),
+		    payment_refund_recipient_name = COALESCE(NULLIF($7, ''), payment_refund_recipient_name),
+		    payment_refund_recipient_account_note = COALESCE(NULLIF($8, ''), payment_refund_recipient_account_note),
 		    version = version + 1
-		WHERE payment_id = $1 AND version = $5`, paymentID, evidenceJSON, req.BankRef, req.Note, currentVersion); err != nil {
+		WHERE payment_id = $1 AND version = $5`,
+		paymentID, evidenceJSON, req.BankRef, req.Note, currentVersion,
+		effectiveRecipientType, effectiveRecipientName, strings.TrimSpace(req.RefundRecipientAccountNote),
+	); err != nil {
 		return response.AdminPaymentResponseDTO{}, fmt.Errorf("payment: confirm refund update: %w", err)
 	}
 
 	oldVal, _ := json.Marshal(map[string]any{"status": status})
 	newVal, _ := json.Marshal(map[string]any{
-		"status":               "refunded",
-		"action":               "confirm_refund",
-		"refund_bank_ref":      req.BankRef,
-		"refund_evidence_urls": req.EvidenceURLs,
-		"note":                 req.Note,
+		"status":                        "refunded",
+		"action":                        "confirm_refund",
+		"refund_bank_ref":               req.BankRef,
+		"refund_evidence_urls":          req.EvidenceURLs,
+		"refund_recipient_type":         effectiveRecipientType,
+		"refund_recipient_name":         effectiveRecipientName,
+		"refund_recipient_account_note": req.RefundRecipientAccountNote,
+		"note":                          req.Note,
 	})
 	_ = s.auditSvc.Log(ctx, tx, auditreq.CreateAuditLogRequestDTO{
 		ActorAccountID: &actorID, Action: auditenum.AuditActionRefund.String(),

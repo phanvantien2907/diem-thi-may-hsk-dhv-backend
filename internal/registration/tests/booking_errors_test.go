@@ -39,6 +39,10 @@ func TestReserveSeat_MapsSessionStateExceptions(t *testing.T) {
 			}
 			defer db.Close()
 
+			mock.ExpectQuery("SELECT c\\.candidate_dob, es\\.exam_session_date").
+				WithArgs(int64(7), int64(3)).
+				WillReturnError(sql.ErrNoRows)
+
 			mock.ExpectQuery("SELECT fn_book_exam_seat").
 				WithArgs(int64(7), int64(3)).
 				WillReturnError(errors.New("pq: " + tc.pgerr))
@@ -71,6 +75,11 @@ func TestReserveSeat_GracefulDuplicateResolution(t *testing.T) {
 	}
 	defer db.Close()
 
+	// 0. Birth certificate 14th-birthday gate: not a birth_certificate candidate
+	mock.ExpectQuery("SELECT c\\.candidate_dob, es\\.exam_session_date").
+		WithArgs(int64(7), int64(3)).
+		WillReturnError(sql.ErrNoRows)
+
 	// 1. fn_book_exam_seat fails with DUPLICATE_REGISTRATION (e.g. race condition/double-click)
 	mock.ExpectQuery("SELECT fn_book_exam_seat").
 		WithArgs(int64(7), int64(3)).
@@ -100,6 +109,35 @@ func TestReserveSeat_GracefulDuplicateResolution(t *testing.T) {
 	}
 }
 
+func TestReserveSeat_BlocksBirthCertificateCandidateTurning14OnExamDate(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("failed to create sqlmock: %v", err)
+	}
+	defer db.Close()
+
+	// Candidate born 2012-06-15, exam session on 2026-06-15 -> turns 14 ON exam date -> MUST be blocked
+	dob := time.Date(2012, 6, 15, 0, 0, 0, 0, time.UTC)
+	examDate := time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
+
+	mock.ExpectQuery("SELECT c\\.candidate_dob, es\\.exam_session_date").
+		WithArgs(int64(7), int64(3)).
+		WillReturnRows(sqlmock.NewRows([]string{"candidate_dob", "exam_session_date"}).AddRow(dob, examDate))
+
+	svc := registration.NewService(db, &fakeAudit{})
+	_, err = svc.ReserveSeat(context.Background(), request.ReserveSeatRequestDTO{ExamSessionID: 3}, 7)
+	if err == nil {
+		t.Fatal("expected *Under14TransitionError, got nil")
+	}
+	var ageErr *registration.Under14TransitionError
+	if !errors.As(err, &ageErr) {
+		t.Fatalf("expected *Under14TransitionError, got %T: %v", err, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sqlmock expectations: %v", err)
+	}
+}
+
 func TestTransferRegistration_MapsTargetSessionStateExceptions(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -124,6 +162,10 @@ func TestTransferRegistration_MapsTargetSessionStateExceptions(t *testing.T) {
 				t.Fatalf("failed to create sqlmock: %v", err)
 			}
 			defer db.Close()
+
+			mock.ExpectQuery("SELECT c\\.candidate_dob, es\\.exam_session_date").
+				WithArgs(int64(7), int64(4)).
+				WillReturnError(sql.ErrNoRows)
 
 			mock.ExpectQuery("SELECT fn_transfer_registration").
 				WithArgs(int64(11), int64(4), int64(7)).

@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/hskvinh/backend/internal/candidate/dto/request"
+	"github.com/hskvinh/backend/internal/candidate/enum"
 	"github.com/hskvinh/backend/internal/exception"
 	"github.com/hskvinh/backend/internal/middleware"
 	"github.com/hskvinh/backend/internal/utils"
@@ -105,7 +106,14 @@ func (h *Handler) GetMyDocuments(c *gin.Context) {
 		utils.InternalServerError(c, "Không thể tải danh sách giấy tờ")
 		return
 	}
-	utils.OK(c, ToDocumentResponseDTOList(docs))
+	dtos := ToDocumentResponseDTOList(docs)
+	if len(docs) > 0 && docs[0].CandidateDocumentType == enum.DocumentTypeBirthCert {
+		if g, gErr := h.svc.GetActiveGuardianByCandidateID(c.Request.Context(), docs[0].CandidateDocumentCandidateID); gErr == nil && g != nil {
+			gDTO := ToGuardianResponseDTO(*g)
+			dtos[0].Guardian = &gDTO
+		}
+	}
+	utils.OK(c, dtos)
 }
 
 // PatchMyProfile PATCH /me/candidate-profile
@@ -181,16 +189,21 @@ func (h *Handler) UploadDocument(c *gin.Context) {
 	doc, err := h.svc.UploadDocument(c.Request.Context(), accountID, req)
 	if err != nil {
 		var rejected *PortraitRejectedError
+		var guardianErr *GuardianPolicyError
 		switch {
 		case errors.As(err, &rejected):
 			h.recordPortraitRejection(c.Request.Context(), accountID)
 			utils.BadRequest(c, rejected.Error())
+		case errors.As(err, &guardianErr):
+			utils.BadRequest(c, guardianErr.Error())
 		case errors.Is(err, ErrInvalidIssueDate):
 			utils.BadRequest(c, err.Error())
 		case errors.Is(err, ErrCandidateProfileNotFound):
 			utils.NotFound(c, err.Error())
 		case errors.Is(err, ErrDuplicateDocumentNumber):
 			utils.Conflict(c, err.Error())
+		case errors.Is(err, exception.ErrOptimisticLockConflict):
+			utils.OptimisticLockConflict(c)
 		default:
 			log.Printf("[candidate] upload document: %v", err)
 			utils.InternalServerError(c, "Không thể lưu giấy tờ tùy thân")
@@ -390,18 +403,33 @@ func (h *Handler) AdminGetCandidate(c *gin.Context) {
 		return
 	}
 
-	if h.jwtSecret != "" && cand.LatestDocument != nil {
+	if h.jwtSecret != "" && (cand.LatestDocument != nil || cand.Guardian != nil) {
 		piiToken := c.GetHeader(middleware.HeaderPIIAccessToken)
 		if piiToken == "" {
 			piiToken = c.Query("pii_token")
 		}
-		if !middleware.VerifyPIIAccessToken(piiToken, h.jwtSecret, adminID) {
-			cand.LatestDocument.FrontImageURL = ""
-			cand.LatestDocument.BackImageURL = nil
-			cand.LatestDocument.PortraitImageURL = ""
-			cand.LatestDocument.PiiLocked = true
-		} else {
-			cand.LatestDocument.PiiLocked = false
+		unlocked := middleware.VerifyPIIAccessToken(piiToken, h.jwtSecret, adminID)
+		if cand.LatestDocument != nil {
+			if !unlocked {
+				cand.LatestDocument.FrontImageURL = ""
+				cand.LatestDocument.BackImageURL = nil
+				cand.LatestDocument.PortraitImageURL = ""
+				cand.LatestDocument.PiiLocked = true
+			} else {
+				cand.LatestDocument.PiiLocked = false
+			}
+		}
+		if cand.Guardian != nil {
+			if !unlocked {
+				cand.Guardian.IDNumber = MaskDocumentNumber(cand.Guardian.IDNumber)
+				cand.Guardian.Phone = MaskPhoneNumber(cand.Guardian.Phone)
+				cand.Guardian.FrontImageURL = ""
+				cand.Guardian.BackImageURL = ""
+				cand.Guardian.AuthorizationDocURL = nil
+				cand.Guardian.PiiLocked = true
+			} else {
+				cand.Guardian.PiiLocked = false
+			}
 		}
 	}
 	utils.OK(c, cand)
@@ -460,7 +488,10 @@ func (h *Handler) AdminGetCandidateAuditLogs(c *gin.Context) {
 // @Failure 500 {object} map[string]interface{} "Lỗi hệ thống nội bộ"
 // @Router /admin/candidates/:id/approve [post]
 func (h *Handler) failReviewAction(c *gin.Context, err error) {
+	var guardianErr *GuardianPolicyError
 	switch {
+	case errors.As(err, &guardianErr):
+		utils.BadRequest(c, guardianErr.Error())
 	case exception.IsOptimisticLockConflict(err):
 		utils.OptimisticLockConflict(c)
 	case errors.Is(err, ErrCandidateNotFound):

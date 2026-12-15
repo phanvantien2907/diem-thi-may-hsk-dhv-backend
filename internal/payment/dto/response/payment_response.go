@@ -37,8 +37,11 @@ type AdminPaymentResponseDTO struct {
 	RefundAmount       *int64     `json:"refund_amount,omitempty"`
 	RefundReason       *string    `json:"refund_reason,omitempty"`
 	RefundEvidenceURLs []string   `json:"refund_evidence_urls,omitempty"`
-	RefundedAt         *time.Time `json:"refunded_at,omitempty"`
-	RefundBankRef      *string    `json:"refund_bank_ref,omitempty"`
+	RefundedAt                 *time.Time `json:"refunded_at,omitempty"`
+	RefundBankRef              *string    `json:"refund_bank_ref,omitempty"`
+	RefundRecipientType        *string    `json:"refund_recipient_type,omitempty"`
+	RefundRecipientName        *string    `json:"refund_recipient_name,omitempty"`
+	RefundRecipientAccountNote *string    `json:"refund_recipient_account_note,omitempty"`
 	IsTopUp            bool       `json:"is_top_up"`
 	ParentPaymentID    *int64     `json:"parent_payment_id,omitempty"`
 	PaidAt             *time.Time `json:"paid_at,omitempty"`

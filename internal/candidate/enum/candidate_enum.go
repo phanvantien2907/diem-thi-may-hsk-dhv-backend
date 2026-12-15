@@ -25,13 +25,14 @@ func (g CandidateGender) String() string { return string(g) }
 type DocumentType string
 
 const (
-	DocumentTypeCCCD     DocumentType = "cccd"
-	DocumentTypePassport DocumentType = "passport"
+	DocumentTypeCCCD      DocumentType = "cccd"
+	DocumentTypePassport  DocumentType = "passport"
+	DocumentTypeBirthCert DocumentType = "birth_certificate"
 )
 
 // Valid reports whether d is a recognised DocumentType.
 func (d DocumentType) Valid() bool {
-	return d == DocumentTypeCCCD || d == DocumentTypePassport
+	return d == DocumentTypeCCCD || d == DocumentTypePassport || d == DocumentTypeBirthCert
 }
 
 // String returns the string representation.
@@ -57,3 +58,38 @@ func (s DocumentVerificationStatus) Valid() bool {
 
 // String returns the string representation.
 func (s DocumentVerificationStatus) String() string { return string(s) }
+
+// GuardianRelationship enumerates legal relationships between a guardian and an under-14 candidate.
+type GuardianRelationship string
+
+const (
+	GuardianRelationshipFather        GuardianRelationship = "father"
+	GuardianRelationshipMother        GuardianRelationship = "mother"
+	GuardianRelationshipLegalGuardian GuardianRelationship = "legal_guardian"
+)
+
+// Valid reports whether r is a recognised GuardianRelationship.
+func (r GuardianRelationship) Valid() bool {
+	switch r {
+	case GuardianRelationshipFather, GuardianRelationshipMother, GuardianRelationshipLegalGuardian:
+		return true
+	}
+	return false
+}
+
+// String returns the string representation.
+func (r GuardianRelationship) String() string { return string(r) }
+
+// LabelVN returns the Vietnamese label for display in rosters and admin UI.
+func (r GuardianRelationship) LabelVN() string {
+	switch r {
+	case GuardianRelationshipFather:
+		return "Cha ruột"
+	case GuardianRelationshipMother:
+		return "Mẹ ruột"
+	case GuardianRelationshipLegalGuardian:
+		return "Người giám hộ hợp pháp"
+	default:
+		return string(r)
+	}
+}

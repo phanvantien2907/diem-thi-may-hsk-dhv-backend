@@ -2,6 +2,7 @@ package payment
 
 import (
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -285,6 +286,11 @@ func (h *Handler) AdminMarkRefund(c *gin.Context) {
 	}
 	result, err := h.svc.AdminMarkRefund(c.Request.Context(), id, utils.MustAccountID(c), req)
 	if err != nil {
+		var recipientErr *RefundRecipientPolicyError
+		if errors.As(err, &recipientErr) {
+			utils.BadRequest(c, recipientErr.Error())
+			return
+		}
 		if exception.IsOptimisticLockConflict(err) {
 			utils.OptimisticLockConflict(c)
 			return
@@ -669,6 +675,11 @@ func (h *Handler) AdminConfirmRefund(c *gin.Context) {
 	}
 	res, err := h.svc.AdminConfirmRefund(c.Request.Context(), id, utils.MustAccountID(c), req)
 	if err != nil {
+		var recipientErr *RefundRecipientPolicyError
+		if errors.As(err, &recipientErr) {
+			utils.BadRequest(c, recipientErr.Error())
+			return
+		}
 		if exception.IsOptimisticLockConflict(err) {
 			utils.OptimisticLockConflict(c)
 			return
