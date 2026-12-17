@@ -468,13 +468,17 @@ func (s *Service) GetMyDocuments(ctx context.Context, accountID int64) ([]entiti
 //  2. Blocked if any active registration (pending_payment or confirmed) exists.
 //  3. All document verification statuses are reset to 'pending' on update.
 func (s *Service) PatchMyProfile(ctx context.Context, accountID int64, req request.PatchProfileRequestDTO) (response.CandidateResponseDTO, error) {
+	if req.Version != nil && *req.Version < 1 {
+		return response.CandidateResponseDTO{}, errors.New(exception.MsgInvalidVersion)
+	}
+
 	// 1. Fetch candidate id to verify ownership
 	var candidateID int64
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT candidate_id FROM candidates WHERE candidate_account_id = $1 AND candidate_is_deleted = FALSE`,
 		accountID,
 	).Scan(&candidateID); errors.Is(err, sql.ErrNoRows) {
-		return response.CandidateResponseDTO{}, errors.New("chưa có hồ sơ thí sinh")
+		return response.CandidateResponseDTO{}, ErrCandidateProfileNotFound
 	} else if err != nil {
 		return response.CandidateResponseDTO{}, fmt.Errorf("candidate: lookup: %w", err)
 	}
@@ -503,31 +507,55 @@ func (s *Service) PatchMyProfile(ctx context.Context, accountID int64, req reque
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	// 3. Update profile (DOB/Gender unchanged)
+	// 3. Update profile atomically (DOB/Gender unchanged, optional Optimistic Locking version guard)
 	var e entities.CandidateEntity
-	err = scanCandidate(tx.QueryRowContext(ctx, `
-		UPDATE candidates
-		SET candidate_full_name           = COALESCE(NULLIF($1,''), candidate_full_name),
-		    candidate_full_name_cn        = COALESCE(NULLIF($2,''), candidate_full_name_cn),
-		    candidate_ethnicity           = COALESCE(NULLIF($3,''), candidate_ethnicity),
-		    candidate_religion            = COALESCE(NULLIF($4,''), candidate_religion),
-		    candidate_nationality         = COALESCE(NULLIF($5,''), candidate_nationality),
-		    candidate_chinese_study_years = COALESCE($6, candidate_chinese_study_years),
-		    version                       = version + 1
-		WHERE candidate_id = $7 AND candidate_is_deleted = FALSE
-		RETURNING `+candidateSelectCols,
-		req.FullName, req.FullNameCN, req.Ethnicity, req.Religion, req.Nationality,
-		req.ChineseStudyYears, candidateID,
-	), &e)
-	if errors.Is(err, sql.ErrNoRows) {
-		return response.CandidateResponseDTO{}, errors.New("chưa có hồ sơ thí sinh")
+	if req.Version != nil {
+		err = scanCandidate(tx.QueryRowContext(ctx, `
+			UPDATE candidates
+			SET candidate_full_name           = COALESCE(NULLIF($1,''), candidate_full_name),
+			    candidate_full_name_cn        = COALESCE(NULLIF($2,''), candidate_full_name_cn),
+			    candidate_ethnicity           = COALESCE(NULLIF($3,''), candidate_ethnicity),
+			    candidate_religion            = COALESCE(NULLIF($4,''), candidate_religion),
+			    candidate_nationality         = COALESCE(NULLIF($5,''), candidate_nationality),
+			    candidate_chinese_study_years = COALESCE($6, candidate_chinese_study_years),
+			    candidate_updated_at          = NOW(),
+			    version                       = version + 1
+			WHERE candidate_id = $7 AND candidate_is_deleted = FALSE AND version = $8
+			RETURNING `+candidateSelectCols,
+			req.FullName, req.FullNameCN, req.Ethnicity, req.Religion, req.Nationality,
+			req.ChineseStudyYears, candidateID, *req.Version,
+		), &e)
+		if errors.Is(err, sql.ErrNoRows) {
+			return response.CandidateResponseDTO{}, utils.DisambiguateZeroRows(ctx, tx,
+				`SELECT EXISTS(SELECT 1 FROM candidates WHERE candidate_id = $1 AND candidate_is_deleted = FALSE)`,
+				candidateID, ErrCandidateProfileNotFound,
+			)
+		}
+	} else {
+		err = scanCandidate(tx.QueryRowContext(ctx, `
+			UPDATE candidates
+			SET candidate_full_name           = COALESCE(NULLIF($1,''), candidate_full_name),
+			    candidate_full_name_cn        = COALESCE(NULLIF($2,''), candidate_full_name_cn),
+			    candidate_ethnicity           = COALESCE(NULLIF($3,''), candidate_ethnicity),
+			    candidate_religion            = COALESCE(NULLIF($4,''), candidate_religion),
+			    candidate_nationality         = COALESCE(NULLIF($5,''), candidate_nationality),
+			    candidate_chinese_study_years = COALESCE($6, candidate_chinese_study_years),
+			    version                       = version + 1
+			WHERE candidate_id = $7 AND candidate_is_deleted = FALSE
+			RETURNING `+candidateSelectCols,
+			req.FullName, req.FullNameCN, req.Ethnicity, req.Religion, req.Nationality,
+			req.ChineseStudyYears, candidateID,
+		), &e)
+		if errors.Is(err, sql.ErrNoRows) {
+			return response.CandidateResponseDTO{}, ErrCandidateProfileNotFound
+		}
 	}
 	if err != nil {
 		return response.CandidateResponseDTO{}, fmt.Errorf("candidate: patch profile: %w", err)
 	}
 
-	// 4. Reset document verification status → pending (anti-fraud)
-	_, _ = tx.ExecContext(ctx, `
+	// 4. Auto-transition document verification status (rejected/verified → pending) & clear blocking rejection_reason
+	resetRes, err := tx.ExecContext(ctx, `
 		UPDATE candidate_documents
 		SET candidate_document_verification_status = 'pending',
 		    candidate_document_rejection_reason    = NULL,
@@ -537,20 +565,38 @@ func (s *Service) PatchMyProfile(ctx context.Context, accountID int64, req reque
 		  AND candidate_document_verification_status != 'pending'`,
 		candidateID,
 	)
+	if err != nil {
+		return response.CandidateResponseDTO{}, fmt.Errorf("candidate: reset document status on patch: %w", err)
+	}
+	var transitionedDocs int64
+	if resetRes != nil {
+		transitionedDocs, _ = resetRes.RowsAffected()
+	}
 
-	newVal, _ := json.Marshal(map[string]any{"full_name": e.CandidateFullName, "nationality": e.CandidateNationality})
-	_ = s.auditSvc.Log(ctx, tx, auditreq.CreateAuditLogRequestDTO{
-		ActorAccountID: &accountID,
-		Action:         auditenum.AuditActionUpdate.String(),
-		EntityTable:    auditenum.AuditEntityCandidate.String(),
-		EntityID:       candidateID,
-		NewValue:       newVal,
-	})
+	auditPayload := map[string]any{
+		"full_name":   e.CandidateFullName,
+		"nationality": e.CandidateNationality,
+	}
+	if transitionedDocs > 0 {
+		auditPayload["verification_status"] = "pending"
+		auditPayload["resubmitted"] = true
+	}
+	newVal, _ := json.Marshal(auditPayload)
+	if s.auditSvc != nil {
+		_ = s.auditSvc.Log(ctx, tx, auditreq.CreateAuditLogRequestDTO{
+			ActorAccountID: &accountID,
+			Action:         auditenum.AuditActionUpdate.String(),
+			EntityTable:    auditenum.AuditEntityCandidate.String(),
+			EntityID:       candidateID,
+			NewValue:       newVal,
+		})
+	}
 
 	if err := tx.Commit(); err != nil {
 		return response.CandidateResponseDTO{}, fmt.Errorf("candidate: commit: %w", err)
 	}
 	s.InvalidateCandidateCacheByAccountID(ctx, accountID)
+	s.invalidateCandidateDocs(ctx, candidateID)
 	return ToCandidateResponseDTO(e), nil
 }
 
@@ -577,6 +623,10 @@ func (s *Service) GetUploadSignature(ctx context.Context) (response.UploadSignat
 //   - valid (local only, Vision not configured) or validator infra error
 //     → stored as 'pending' for manual admin review
 func (s *Service) UploadDocument(ctx context.Context, accountID int64, req request.UploadDocumentRequestDTO) (response.DocumentResponseDTO, error) {
+	if req.Version != nil && *req.Version < 1 {
+		return response.DocumentResponseDTO{}, errors.New(exception.MsgInvalidVersion)
+	}
+
 	// Resolve candidate_id from accountID (authoritative ownership check)
 	var candidateID int64
 	if err := s.db.QueryRowContext(ctx,
@@ -663,6 +713,40 @@ func (s *Service) UploadDocument(ctx context.Context, accountID int64, req reque
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	// Inspect latest existing document inside tx: if currently 'rejected', force 'pending' (never auto-verify
+	// a rejected application via portrait AI), clear blocking rejection_reason on prior rejected rows, and preserve audit history.
+	var priorStatus string
+	var priorReason sql.NullString
+	wasRejected := false
+	err = tx.QueryRowContext(ctx, `
+		SELECT candidate_document_verification_status, candidate_document_rejection_reason
+		FROM candidate_documents
+		WHERE candidate_document_candidate_id = $1
+		  AND candidate_document_is_deleted = FALSE
+		ORDER BY candidate_document_created_at DESC, candidate_document_id DESC
+		LIMIT 1`,
+		candidateID,
+	).Scan(&priorStatus, &priorReason)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return response.DocumentResponseDTO{}, fmt.Errorf("candidate: inspect latest document status: %w", err)
+	}
+	if priorStatus == string(enum.DocVerificationRejected) {
+		wasRejected = true
+		verificationStatus = enum.DocVerificationPending
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE candidate_documents
+			SET candidate_document_verification_status = 'pending',
+			    candidate_document_rejection_reason    = NULL,
+			    version                                = version + 1
+			WHERE candidate_document_candidate_id = $1
+			  AND candidate_document_is_deleted   = FALSE
+			  AND candidate_document_verification_status = 'rejected'`,
+			candidateID,
+		); err != nil {
+			return response.DocumentResponseDTO{}, fmt.Errorf("candidate: transition rejected docs to pending: %w", err)
+		}
+	}
+
 	// P0 Reopen-Review Guard: When submitting/updating birth_certificate + guardian, revoke any prior
 	// 'verified' status on earlier documents for this candidate so guardian changes cannot bypass approval.
 	if req.DocType == string(enum.DocumentTypeBirthCert) {
@@ -709,21 +793,42 @@ func (s *Service) UploadDocument(ctx context.Context, accountID int64, req reque
 		savedGuardian = &g
 	}
 
-	// Bump aggregate candidate version so concurrent admin approvals against an older version fail safely (anti-ABA).
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE candidates SET version = version + 1 WHERE candidate_id = $1 AND candidate_is_deleted = FALSE`,
-		candidateID,
-	); err != nil {
-		return response.DocumentResponseDTO{}, fmt.Errorf("candidate: bump version on upload: %w", err)
+	// Bump aggregate candidate version (enforcing Optimistic Locking when req.Version is supplied).
+	if req.Version != nil {
+		if err := s.bumpCandidateVersion(ctx, tx, candidateID, *req.Version); err != nil {
+			return response.DocumentResponseDTO{}, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE candidates SET version = version + 1 WHERE candidate_id = $1 AND candidate_is_deleted = FALSE`,
+			candidateID,
+		); err != nil {
+			return response.DocumentResponseDTO{}, fmt.Errorf("candidate: bump version on upload: %w", err)
+		}
 	}
 
-	newVal, _ := json.Marshal(map[string]any{"doc_type": string(e.CandidateDocumentType), "doc_number": e.CandidateDocumentNumber, "verification_status": e.CandidateDocumentVerificationStatus})
+	var oldVal []byte
+	newPayload := map[string]any{
+		"doc_type":            string(e.CandidateDocumentType),
+		"doc_number":          e.CandidateDocumentNumber,
+		"verification_status": e.CandidateDocumentVerificationStatus,
+	}
+	if wasRejected {
+		oldPayload := map[string]any{"verification_status": "rejected"}
+		if priorReason.Valid {
+			oldPayload["rejection_reason"] = priorReason.String
+		}
+		oldVal, _ = json.Marshal(oldPayload)
+		newPayload["resubmitted"] = true
+	}
+	newVal, _ := json.Marshal(newPayload)
 	if s.auditSvc != nil {
 		_ = s.auditSvc.Log(ctx, tx, auditreq.CreateAuditLogRequestDTO{
 			ActorAccountID: &accountID,
 			Action:         auditenum.AuditActionCreate.String(),
 			EntityTable:    auditenum.AuditEntityCandidateDocument.String(),
 			EntityID:       e.CandidateDocumentID,
+			OldValue:       oldVal,
 			NewValue:       newVal,
 		})
 	}
@@ -732,6 +837,7 @@ func (s *Service) UploadDocument(ctx context.Context, accountID int64, req reque
 		return response.DocumentResponseDTO{}, fmt.Errorf("candidate: commit: %w", err)
 	}
 	s.InvalidateCandidateCacheByAccountID(ctx, accountID)
+	s.invalidateCandidateDocs(ctx, candidateID)
 	docResp := ToDocumentResponseDTO(e)
 	if savedGuardian != nil {
 		gDTO := ToGuardianResponseDTO(*savedGuardian)

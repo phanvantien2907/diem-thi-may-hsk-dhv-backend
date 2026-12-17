@@ -26,4 +26,5 @@ type UploadDocumentRequestDTO struct {
 	WardID           *int64                  `json:"ward_id"        validate:"omitempty,min=1"`
 	AddressDetail    string                  `json:"address_detail" validate:"omitempty,max=255"`
 	Guardian         *GuardianInfoRequestDTO `json:"guardian"       validate:"omitempty"`
+	Version          *int                    `json:"version"        validate:"omitempty,min=1"`
 }

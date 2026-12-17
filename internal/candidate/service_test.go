@@ -36,6 +36,9 @@ func TestUploadDocument_WithValidVision(t *testing.T) {
 
 	// Set up expectations for transaction begin
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT candidate_document_verification_status, candidate_document_rejection_reason FROM candidate_documents`).
+		WithArgs(int64(100)).
+		WillReturnError(sql.ErrNoRows)
 
 	// Set up expectations for document insertion with 'verified' status directly
 	mock.ExpectQuery(`INSERT INTO candidate_documents`).
@@ -229,6 +232,9 @@ func TestUploadDocument_WithoutVisionService(t *testing.T) {
 
 	// Set up expectations for transaction begin
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT candidate_document_verification_status, candidate_document_rejection_reason FROM candidate_documents`).
+		WithArgs(int64(100)).
+		WillReturnError(sql.ErrNoRows)
 
 	// Set up expectations for document insertion with 'pending' status
 	mock.ExpectQuery(`INSERT INTO candidate_documents`).
@@ -317,6 +323,9 @@ func TestUploadDocument_VisionError(t *testing.T) {
 
 	// Set up expectations for transaction begin
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT candidate_document_verification_status, candidate_document_rejection_reason FROM candidate_documents`).
+		WithArgs(int64(100)).
+		WillReturnError(sql.ErrNoRows)
 
 	// Set up expectations for document insertion with 'pending' status
 	mock.ExpectQuery(`INSERT INTO candidate_documents`).

@@ -8,4 +8,5 @@ type PatchProfileRequestDTO struct {
 	Religion          string `json:"religion"            validate:"omitempty,max=50"`
 	Nationality       string `json:"nationality"         validate:"omitempty,max=50"`
 	ChineseStudyYears *int16 `json:"chinese_study_years" validate:"omitempty,min=0"`
+	Version           *int   `json:"version"             validate:"omitempty,min=1"`
 }

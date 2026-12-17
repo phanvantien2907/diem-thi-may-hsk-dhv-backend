@@ -1131,6 +1131,9 @@ definitions:
         type: string
       portrait_image_url:
         type: string
+      version:
+        minimum: 1
+        type: integer
       ward_id:
         minimum: 1
         type: integer

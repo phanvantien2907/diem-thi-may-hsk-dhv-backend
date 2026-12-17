@@ -130,11 +130,16 @@ func (h *Handler) PatchMyProfile(c *gin.Context) {
 	}
 	cand, err := h.svc.PatchMyProfile(c.Request.Context(), utils.MustAccountID(c), req)
 	if err != nil {
-		if errors.Is(err, ErrActiveRegistration) {
+		switch {
+		case errors.Is(err, exception.ErrOptimisticLockConflict):
+			utils.OptimisticLockConflict(c)
+		case errors.Is(err, ErrActiveRegistration):
 			utils.Conflict(c, err.Error())
-			return
+		case err.Error() == exception.MsgInvalidVersion:
+			utils.BadRequest(c, err.Error())
+		default:
+			utils.NotFound(c, err.Error())
 		}
-		utils.NotFound(c, err.Error())
 		return
 	}
 	utils.OK(c, cand)

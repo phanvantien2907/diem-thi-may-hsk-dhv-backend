@@ -143,6 +143,9 @@ func TestUploadDocument_BirthCertificate_Under14_UpsertsGuardian(t *testing.T) {
 		WillReturnError(sql.ErrNoRows)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT candidate_document_verification_status, candidate_document_rejection_reason FROM candidate_documents`).
+		WithArgs(int64(55)).
+		WillReturnError(sql.ErrNoRows)
 	mock.ExpectExec(`UPDATE candidate_documents\s+SET candidate_document_verification_status = 'pending'`).
 		WithArgs(int64(55)).
 		WillReturnResult(sqlmock.NewResult(0, 1))

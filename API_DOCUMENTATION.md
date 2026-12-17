@@ -3,10 +3,17 @@
 > **Base URL:** `http://<host>:<port>/api/v1`
 > **Content-Type:** `application/json`
 > **Ngôn ngữ lỗi:** Tiếng Việt (tất cả thông báo lỗi trả về bằng Tiếng Việt)
-> **Phiên bản:** v1.2.28
+> **Phiên bản:** v1.2.29
 > **Cập nhật lần cuối:** 2026-12-17
 
 ## Changelog
+
+### v1.2.29 (2026-12-17)
+- 🔄 **Chuẩn hóa State Machine `rejected -> pending` khi thí sinh nộp lại & Hoàn thiện "Mở lại xét duyệt" (Full-Stack)**:
+  - **Chặn auto-verify khi nộp lại hồ sơ từng bị từ chối (`POST /api/v1/me/candidate-profile/documents`)**: khi giấy tờ gần nhất của thí sinh đang ở trạng thái `rejected`, mọi lần nộp lại đều cưỡng bức chuyển sang `pending` (tuyệt đối không để Portrait Vision AI tự gán `verified`), xóa `rejection_reason` đang chặn trên bản ghi cũ, lưu đầy đủ `OldValue` (`rejected` + lý do cũ) và `NewValue` (`resubmitted: true`) vào `audit_logs`, và xóa sạch Redis cache (`hsk:cand:*`).
+  - **Optimistic Locking (`version`) trên luồng thí sinh cập nhật/nộp lại**: bổ sung trường `version` (`min=1`) cho `PATCH /api/v1/me/candidate-profile` và `POST /api/v1/me/candidate-profile/documents`, kiểm tra nguyên tử `WHERE candidate_id = $1 AND version = $2` và trả `409 Conflict` (`code: "OPTIMISTIC_LOCK_CONFLICT"`) nếu version cũ.
+  - **Hành động "Mở lại xét duyệt" (`POST /api/v1/admin/candidates/:id/reopen-review`)**: chỉ dành cho Admin, yêu cầu trạng thái hiện tại là `rejected`, `version` (`min=1`) và `reason` bắt buộc (`min=5, max=500`); chuyển về `pending`, tăng `version`, ghi `REOPEN_REVIEW` vào `audit_logs`, đẩy thông báo `PROFILE_REOPENED` qua transactional outbox, và hiển thị kèm lý do từ chối trước đó trong dialog xác nhận của Admin.
+  - **Frontend React Router v7**: gửi kèm `version` khi cập nhật hồ sơ & nộp lại giấy tờ, xử lý `409 OPTIMISTIC_LOCK_CONFLICT` kèm `revalidate()`, và đồng bộ ngay lập tức badge từ **Từ chối** (`rejected`) → **Chờ duyệt** (`pending`) ngay trên client mà không cần tải lại trang.
 
 ### v1.2.28 (2026-12-17)
 - 🚫 **Ngừng hỗ trợ CMND cũ (9 số & 12 số) theo Luật Căn cước 2023 (hết hiệu lực từ 01/01/2025) — Full-Stack**:
@@ -1084,6 +1091,7 @@ Mọi Admin endpoint cập nhật trường dữ liệu hoặc chuyển trạng 
 | `religion` | `string` | ❌ | Tối đa 50 ký tự | Tôn giáo |
 | `nationality` | `string` | ❌ | Tối đa 50 ký tự | Quốc tịch |
 | `chinese_study_years` | `integer` | ❌ | Min 0 | Số năm học tiếng Trung |
+| `version` | `integer` | ❌ (khuyến nghị) | Min 1 | Optimistic Locking `candidates.version`; trả `409 OPTIMISTIC_LOCK_CONFLICT` nếu lệch version. Khi cập nhật thành công, mọi giấy tờ `rejected`/`verified` tự động chuyển về `pending` (`rejection_reason = null`). |
 
 **Response (201 Created):**
 
@@ -1170,6 +1178,7 @@ Mọi Admin endpoint cập nhật trường dữ liệu hoặc chuyển trạng 
 | `religion` | `string` | ❌ | Tối đa 50 ký tự | Tôn giáo |
 | `nationality` | `string` | ❌ | Tối đa 50 ký tự | Quốc tịch |
 | `chinese_study_years` | `integer` | ❌ | Min 0 | Số năm học tiếng Trung |
+| `version` | `integer` | ❌ (khuyến nghị) | Min 1 | Optimistic Locking `candidates.version`; trả `409 OPTIMISTIC_LOCK_CONFLICT` nếu lệch version. Khi cập nhật thành công, mọi giấy tờ `rejected`/`verified` tự động chuyển về `pending` (`rejection_reason = null`). |
 
 `full_name_cn` được lưu vào `candidates.candidate_full_name_cn` và trả lại trong
 response dưới dạng `full_name_cn`. Tên field phải dùng đúng snake_case như trên.
@@ -1228,6 +1237,7 @@ font này ở Front-end.
 | `portrait_image_url` | `string` | ✅ | URL hợp lệ | URL ảnh chân dung |
 | `ward_id` | `integer` | ❌ | Min 1 | ID xã/phường |
 | `address_detail` | `string` | ❌ | Tối đa 255 ký tự | Địa chỉ chi tiết |
+| `version` | `integer` | ❌ (khuyến nghị) | Min 1 | Optimistic Locking `candidates.version`; trả `409 OPTIMISTIC_LOCK_CONFLICT` nếu lệch version. **Quy tắc State Machine:** Nếu giấy tờ mới nhất hiện có đang là `rejected`, lần nộp lại này **bắt buộc** lưu với `verification_status = "pending"` (không auto-verify qua Portrait Vision AI) để Admin thẩm định lại. |
 
 **Response (201 Created):**
 
@@ -1654,7 +1664,7 @@ bao gồm cả hồ sơ chưa có giấy tờ mới nhất và các hồ sơ có
 | `POST /api/v1/admin/candidates/:id/approve` | `pending -> verified` | **Duyệt hồ sơ:** Chỉ cho phép khi trạng thái hiện tại là `pending`. Không cho phép duyệt trực tiếp hồ sơ `rejected`. |
 | `POST /api/v1/admin/candidates/:id/reject` | `pending -> rejected` | **Từ chối hồ sơ:** Chỉ cho phép khi trạng thái hiện tại là `pending` (bắt buộc `reason`). |
 | `POST /api/v1/admin/candidates/:id/revoke-approval` | `verified -> rejected` | **Thu hồi phê duyệt:** Chỉ cho phép khi trạng thái hiện tại là `verified`. Bắt buộc `reason` (5–500 ký tự). Tự động hủy các đơn `pending_payment` và nhả ghế `held -> available`. Với đơn đã thanh toán (`confirmed`), mặc định chặn (`paid_resolution: "block"` -> `409 Conflict`) hoặc chuyển thanh toán sang `pending_refund` và nhả ghế khi truyền `"paid_resolution": "refund"`. |
-| `POST /api/v1/admin/candidates/:id/reopen-review` | `rejected -> pending` | **Mở lại xét duyệt:** Chỉ cho phép khi trạng thái hiện tại là `rejected`. Bắt buộc `reason` (5–500 ký tự), đưa hồ sơ bị từ chối về lại `pending` và ghi `REOPEN_REVIEW` vào `audit_logs`. |
+| `POST /api/v1/admin/candidates/:id/reopen-review` | `rejected -> pending` | **Mở lại xét duyệt:** Chỉ cho phép khi trạng thái hiện tại là `rejected` (trạng thái khác trả `409 Conflict`, không tồn tại trả `404`, sai `version` trả `409 OPTIMISTIC_LOCK_CONFLICT`). Payload `{ "reason": "...", "version": 1 }` (`reason` bắt buộc 5–500 ký tự, `version >= 1`). Chuyển hồ sơ về `pending` (`rejection_reason = null`), tăng `version`, ghi `REOPEN_REVIEW` vào `audit_logs`, phát thông báo `PROFILE_REOPENED` và xóa Redis cache `hsk:cand:*`. |
 
 ---
 

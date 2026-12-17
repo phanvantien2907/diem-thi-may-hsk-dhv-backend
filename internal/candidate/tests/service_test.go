@@ -170,6 +170,9 @@ func TestService_UploadDocument_Success(t *testing.T) {
 		WillReturnError(sql.ErrNoRows)
 
 	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT candidate_document_verification_status, candidate_document_rejection_reason FROM candidate_documents`).
+		WithArgs(int64(10)).
+		WillReturnError(sql.ErrNoRows)
 	mock.ExpectQuery(`INSERT INTO candidate_documents`).
 		WillReturnRows(sqlmock.NewRows([]string{"candidate_document_id", "candidate_document_candidate_id", "candidate_document_type", "candidate_document_number", "candidate_document_issue_date", "candidate_document_issue_place", "candidate_document_front_image_url", "candidate_document_back_image_url", "candidate_document_portrait_image_url", "candidate_document_verification_status", "candidate_document_rejection_reason", "candidate_document_ward_id", "candidate_document_province_id", "candidate_document_address_detail", "version"}).
 			AddRow(1, 10, "cccd", "123456789", time.Now(), "Police", "http://fake.com/1", "http://fake.com/2", "http://fake.com/3", "pending", nil, nil, nil, nil, 1))

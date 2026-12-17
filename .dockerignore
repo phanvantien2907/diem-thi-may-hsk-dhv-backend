@@ -16,4 +16,5 @@ docker-compose*.yml
 .DS_Store
 *.test
 scratch.go
+api
 

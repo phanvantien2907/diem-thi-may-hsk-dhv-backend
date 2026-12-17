@@ -8893,6 +8893,10 @@ const docTemplate = `{
                 "portrait_image_url": {
                     "type": "string"
                 },
+                "version": {
+                    "type": "integer",
+                    "minimum": 1
+                },
                 "ward_id": {
                     "type": "integer",
                     "minimum": 1
