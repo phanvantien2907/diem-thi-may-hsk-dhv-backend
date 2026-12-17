@@ -13,9 +13,10 @@ func TestIsValidIDNumber_9And12Digits(t *testing.T) {
 		input string
 		want  bool
 	}{
-		{"valid 9-digit legacy CMND", "123456789", true},
+		{"deprecated 9-digit legacy CMND", "123456789", false},
 		{"valid 12-digit modern CCCD", "001099000001", true},
-		{"valid 9-digit with surrounding spaces", " 123456789 ", true},
+		{"deprecated 9-digit with surrounding spaces", " 123456789 ", false},
+		{"valid 12-digit with surrounding spaces", " 001099000001 ", true},
 		{"invalid 8 digits", "12345678", false},
 		{"invalid 10 digits", "0123456789", false},
 		{"invalid 11 digits", "01234567891", false},
@@ -67,8 +68,8 @@ func TestRegisterRequestDTO_ValidatorTag(t *testing.T) {
 		Email:    "a@example.com",
 		Password: "Password@123",
 	}
-	if err := utils.Validate.Struct(valid9); err != nil {
-		t.Errorf("expected 9-digit CMND RegisterRequestDTO to pass validation, got: %v", err)
+	if err := utils.Validate.Struct(valid9); err == nil {
+		t.Errorf("expected deprecated 9-digit CMND RegisterRequestDTO to fail validation, got nil")
 	}
 
 	valid12 := valid9

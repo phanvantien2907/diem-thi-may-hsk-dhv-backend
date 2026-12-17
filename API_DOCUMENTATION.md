@@ -3,10 +3,18 @@
 > **Base URL:** `http://<host>:<port>/api/v1`
 > **Content-Type:** `application/json`
 > **Ngôn ngữ lỗi:** Tiếng Việt (tất cả thông báo lỗi trả về bằng Tiếng Việt)
-> **Phiên bản:** v1.2.27
-> **Cập nhật lần cuối:** 2026-12-15
+> **Phiên bản:** v1.2.28
+> **Cập nhật lần cuối:** 2026-12-17
 
 ## Changelog
+
+### v1.2.28 (2026-12-17)
+- 🚫 **Ngừng hỗ trợ CMND cũ (9 số & 12 số) theo Luật Căn cước 2023 (hết hiệu lực từ 01/01/2025) — Full-Stack**:
+  - **Cổng từ chối sớm OCR (`errorCode = 24`, `ErrCodeDocumentExpired`)**: khi phân loại thẻ là `cmnd_09_front`, `cmnd_12_front`, hoặc mặt sau CMND cũ (`old_back`), pipeline dừng ngay trước bước ánh xạ địa chỉ/trích xuất PII và trả về `errorCode = 24`, `errorMessage = "Giấy tờ này không còn hiệu lực."` (EN: `"This document is no longer valid."`), `data = []` (Zero PII). Endpoint đồng bộ `POST /api/v1/cccd/extract?sync=true` trả HTTP `422 Unprocessable Entity`; luồng bất đồng bộ (`upload` / WebSocket `ocr_failed` / `CCCD_EXTRACTED`) phát `error_code = 24`.
+  - **Negative Cache chống spam tốn token AI**: khi một ảnh CMND cũ bị từ chối với `errorCode = 24`, kết quả lỗi (`result: nil`, không chứa PII — tuyệt đối không lưu như `errorCode = 0`) được lưu vào Dual-Key (`cropped_sha256`, `source_sha256`) và perceptual `dHash` cache (TTL 3 phút). Nếu người dùng spam tải lại đúng ảnh CMND cũ đó, hệ thống trả về `errorCode = 24` ngay lập tức từ cache với **0 token AI tiêu tốn**.
+  - **Khóa chặt 12 chữ số CCCD trên toàn bộ write endpoints**: `POST /api/v1/auth/register`, `POST /api/v1/me/candidate-profile/documents` (`doc_type = "cccd"` và `guardian.id_number`) từ chối số CMND 9 số và `doc_type = "cmnd"` với HTTP `400 Bad Request` (`"Giấy tờ này không còn hiệu lực."`). Riêng `POST /api/v1/auth/login` vẫn giữ tương thích ngược cho tài khoản cũ 9 số đăng nhập để cập nhật hồ sơ, và dữ liệu lịch sử DB giữ nguyên.
+  - **Giữ nguyên các loại giấy tờ hợp lệ**: CCCD 12 số (`cccd_12_front`, `new_back`), thẻ Căn cước 2024 (`can_cuoc_2023_front`, `can_cuoc_2023_back`), Hộ chiếu (`passport`), Giấy khai sinh (`birth_certificate` cho thí sinh `< 14` tuổi), và `address_resolver` v1/v2 cho thẻ CCCD hợp lệ còn ghi địa danh cũ.
+  - **Frontend React Router v7**: xử lý `error_code = 24` trong `useOCRScanner` & `DocumentForm` (xóa ảnh preview không hợp lệ, không auto-fill, không lưu cache client, hiển thị toast `"Giấy tờ này không còn hiệu lực."`), chặn nhập tay 9 số ở Zod schema & `age-policy`, và cập nhật toàn bộ nhãn UI sang **CCCD / Căn cước (12 số)**.
 
 ### v1.2.27 (2026-12-15)
 - 🛡️ **Vá 8 lỗ hổng P0 nghiệp vụ Người giám hộ & Thí sinh dưới 14 tuổi (Migration `000029`)**:
@@ -6672,7 +6680,12 @@ Dùng khi Frontend bị lỡ event WebSocket (mất kết nối, reload trang).
 | `20` | Lỗi nhà cung cấp AI / chưa cấu hình `GEMINI_API_KEY` / quá tải | Thử lại sau hoặc nhập tay |
 | `21` | Quá thời gian chờ AI | Thử lại |
 | `22` | AI trả về sai cấu trúc | Thử lại |
+| `23` | Hết hạn mức AI (quota exhausted) | Hiển thị thông điệp backend, cho phép nhập thủ công |
+| `24` | **Giấy tờ đã hết hiệu lực** — CMND cũ 9 số (`cmnd_09_front`), CMND 12 số (`cmnd_12_front`), mặt sau CMND cũ (`old_back`) hết hiệu lực từ 01/01/2025 theo Luật Căn cước 2023 *(sync `?sync=true` trả HTTP `422`; hỗ trợ Negative Cache Dual-Key + dHash không chứa PII để chặn spam re-upload với 0 token AI)* | Hiển thị `"Giấy tờ này không còn hiệu lực."`, xóa preview ảnh lỗi, không auto-fill, không cache client, yêu cầu dùng CCCD / Căn cước 12 số |
 | `99` | Lỗi hệ thống | Thử lại / nhập tay |
+
+> [!NOTE]
+> **Phạm vi giấy tờ OCR được hỗ trợ từ 01/01/2025:** Chỉ chấp nhận **CCCD 12 số** (`cccd_12_front`, `new_back`) và **thẻ Căn cước 2024** (`can_cuoc_2023_front`, `can_cuoc_2023_back`). Mọi biến thể **CMND cũ** (9 số & 12 số) đều bị từ chối ở cổng phân loại với `errorCode = 24` và được negative-cache (Zero PII) để tránh đốt token AI khi spam tải lại.
 
 ### 19.6. WebSocket Event `CCCD_EXTRACTED`
 

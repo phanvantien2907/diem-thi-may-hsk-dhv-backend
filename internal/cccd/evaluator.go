@@ -363,6 +363,12 @@ func BuildCard(raw entities.RawExtraction, today time.Time, mediaWarnings ...str
 	if err != nil {
 		return nil, err
 	}
+	// Early Rejection Gate (Law on Identification 2023, effective 01/01/2025):
+	// Legacy CMND (9-digit front, 12-digit CMND front, and legacy CMND back) are expired and rejected
+	// immediately before any field hydration or address resolution.
+	if detail == CardDetailCMND09Front || detail == CardDetailCMND12Front || detail == CardDetailOldBack {
+		return nil, NewPipelineError(ErrCodeDocumentExpired, MsgDocumentExpired)
+	}
 	spec := cardSpecs[detail]
 	expected := make(map[string]struct{}, len(spec.required)+len(spec.optional))
 	for _, f := range spec.required {
@@ -429,12 +435,9 @@ func BuildCard(raw entities.RawExtraction, today time.Time, mediaWarnings ...str
 	isCCCDFront := detail == CardDetailCCCD12Front || detail == CardDetailCanCuoc2023Front
 	isNewCanCuoc := detail == CardDetailCanCuoc2023Front || detail == CardDetailCanCuoc2023Back
 
-	// id length
+	// id length (all active Vietnamese citizen IDs are 12 digits)
 	if fields["id"].Value != nil {
 		want := 12
-		if detail == CardDetailCMND09Front {
-			want = 9
-		}
 		gotLen := len(*fields["id"].Value)
 		if gotLen != want {
 			fields["id"].Flag(StatusInvalid, fmt.Sprintf("Số giấy tờ phải gồm %d chữ số (đọc được %d)", want, gotLen))

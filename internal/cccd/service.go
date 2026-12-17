@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,12 +27,14 @@ const (
 
 type cachedBuildResult struct {
 	result    *entities.BuildResult
+	err       error
 	expiresAt time.Time
 }
 
 type dhashCacheEntry struct {
 	dHash     uint64
 	result    *entities.BuildResult
+	err       error
 	expiresAt time.Time
 }
 
@@ -370,11 +373,38 @@ func (s *Service) EnqueueAsyncWithOptions(userID int64, imageBytes []byte, reque
 	s.jobs[requestID] = rec
 	s.jobsMu.Unlock()
 
-	// Fast-path O(1) Dual-Key cache hit: skip preprocessing, queue, and Gemini completely (< 15ms)
+	// Fast-path O(1) Dual-Key cache hit: skip preprocessing, queue, and AI completely (< 15ms).
+	// Also serves negative-cached expired CMND rejections (errorCode=24) with 0 AI tokens spent.
 	if !opts.ForceRescan {
-		if cached, hitLabel := s.lookupDualKeyCache(imageBytes, opts, time.Now()); cached != nil {
+		if cached, cachedErr, hitLabel := s.lookupDualKeyCache(imageBytes, opts, time.Now()); cached != nil || cachedErr != nil {
 			elapsed := time.Since(started).Milliseconds()
 			completedAt := time.Now().UTC()
+			if cachedErr != nil {
+				code := ErrCodeDocumentExpired
+				msg := MsgDocumentExpired
+				var pErr *PipelineError
+				if errors.As(cachedErr, &pErr) {
+					code = pErr.Code
+					msg = pErr.Message
+				}
+				s.jobsMu.Lock()
+				rec.Status = enum.JobStatusFailed
+				rec.ErrorCode = int(code)
+				msgCopy := msg
+				rec.Error = &msgCopy
+				rec.ElapsedMs = elapsed
+				rec.UpdatedAt = completedAt
+				rec.CompletedAt = &completedAt
+				copyRec := *rec
+				s.jobsMu.Unlock()
+
+				log.Printf("[cccd.pipeline] async fast-path negative cache hit (%s, code=%d) rid=%s elapsed_ms=%d", hitLabel, code, requestID, elapsed)
+				if s.hub != nil && userID > 0 {
+					wsPayload := ToErrorIdCardResponseDTO(code, msg, requestID, elapsed)
+					s.hub.SendToUser(userID, ws.EventCCCDExtracted, wsPayload)
+				}
+				return &copyRec, nil
+			}
 			s.jobsMu.Lock()
 			rec.Status = enum.JobStatusCompleted
 			rec.Result = cached
@@ -554,7 +584,7 @@ func (s *Service) safeRunWithOptions(ctx context.Context, imageBytes []byte, opt
 	return s.runWithOptions(ctx, imageBytes, opts)
 }
 
-func (s *Service) lookupDualKeyCache(imageBytes []byte, opts ExtractOptions, now time.Time) (*entities.BuildResult, string) {
+func (s *Service) lookupDualKeyCache(imageBytes []byte, opts ExtractOptions, now time.Time) (*entities.BuildResult, error, string) {
 	modelName := s.activeModelName()
 	s.dedupMu.Lock()
 	defer s.dedupMu.Unlock()
@@ -562,7 +592,7 @@ func (s *Service) lookupDualKeyCache(imageBytes []byte, opts ExtractOptions, now
 	croppedKey := ComputeCacheKey(imageBytes, modelName, s.promptVersionHash, s.cfg.SecondPassOnConflict)
 	if cached, ok := s.cache[croppedKey]; ok {
 		if now.Before(cached.expiresAt) {
-			return cached.result, "cropped_sha256"
+			return cached.result, cached.err, "cropped_sha256"
 		}
 		delete(s.cache, croppedKey)
 	}
@@ -573,31 +603,31 @@ func (s *Service) lookupDualKeyCache(imageBytes []byte, opts ExtractOptions, now
 			if now.Before(cached.expiresAt) {
 				// Populate croppedKey too for subsequent exact-byte hits
 				s.cache[croppedKey] = cached
-				return cached.result, "source_sha256"
+				return cached.result, cached.err, "source_sha256"
 			}
 			delete(s.cache, sourceKey)
 		}
 	}
-	return nil, ""
+	return nil, nil, ""
 }
 
-func (s *Service) lookupDHashCache(accountID int64, dHash uint64, now time.Time) *entities.BuildResult {
+func (s *Service) lookupDHashCache(accountID int64, dHash uint64, now time.Time) (*entities.BuildResult, error) {
 	s.dedupMu.Lock()
 	defer s.dedupMu.Unlock()
 
 	entries := s.dhashByAccount[accountID]
 	if len(entries) == 0 {
-		return nil
+		return nil, nil
 	}
 	for _, entry := range entries {
 		if now.After(entry.expiresAt) {
 			continue
 		}
 		if HammingDistance64(dHash, entry.dHash) <= MaxDHashHammingDistance {
-			return entry.result
+			return entry.result, entry.err
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func (s *Service) runWithOptions(ctx context.Context, imageBytes []byte, opts ExtractOptions) (*entities.BuildResult, error) {
@@ -608,10 +638,14 @@ func (s *Service) runWithOptions(ctx context.Context, imageBytes []byte, opts Ex
 	now := time.Now()
 	modelName := s.activeModelName()
 
-	// 1. O(1) Dual-Key cache lookup BEFORE image preprocessing & Gemini API (unless ForceRescan)
+	// 1. O(1) Dual-Key cache lookup BEFORE image preprocessing & AI API (unless ForceRescan)
 	if !opts.ForceRescan {
-		if cached, hitLabel := s.lookupDualKeyCache(imageBytes, opts, now); cached != nil {
-			log.Printf("[cccd.pipeline] cache hit (%s) - skipped preprocessing and Gemini API", hitLabel)
+		if cached, cachedErr, hitLabel := s.lookupDualKeyCache(imageBytes, opts, now); cached != nil || cachedErr != nil {
+			if cachedErr != nil {
+				log.Printf("[cccd.pipeline] negative cache hit (%s, code=%d) - skipped preprocessing and AI API", hitLabel, pipelineErrorCode(cachedErr))
+				return nil, cachedErr
+			}
+			log.Printf("[cccd.pipeline] cache hit (%s) - skipped preprocessing and AI API", hitLabel)
 			return cached, nil
 		}
 	}
@@ -625,8 +659,12 @@ func (s *Service) runWithOptions(ctx context.Context, imageBytes []byte, opts Ex
 	// 3. Perceptual 64-bit dHash fallback (Hamming distance <= 4 within same account_id)
 	dHash, hasDHash := ComputeDHashFromBytes(prepared.Data)
 	if !opts.ForceRescan && hasDHash {
-		if cached := s.lookupDHashCache(opts.AccountID, dHash, time.Now()); cached != nil {
-			log.Printf("[cccd.pipeline] perceptual dHash cache hit (hamming<=%d) - saved Gemini API tokens", MaxDHashHammingDistance)
+		if cached, cachedErr := s.lookupDHashCache(opts.AccountID, dHash, time.Now()); cached != nil || cachedErr != nil {
+			if cachedErr != nil {
+				log.Printf("[cccd.pipeline] perceptual dHash negative cache hit (hamming<=%d, code=%d) - saved AI API tokens", MaxDHashHammingDistance, pipelineErrorCode(cachedErr))
+				return nil, cachedErr
+			}
+			log.Printf("[cccd.pipeline] perceptual dHash cache hit (hamming<=%d) - saved AI API tokens", MaxDHashHammingDistance)
 			return cached, nil
 		}
 	}
@@ -665,11 +703,35 @@ func (s *Service) runWithOptions(ctx context.Context, imageBytes []byte, opts Ex
 		if !opts.ForceRescan {
 			delete(s.inflight, croppedKey)
 		}
-		if flight.err == nil && flight.result != nil {
+		shouldCacheSuccess := flight.err == nil && flight.result != nil
+		shouldCacheExpired := isDocumentExpiredError(flight.err)
+		if shouldCacheSuccess || shouldCacheExpired {
 			expiresAt := time.Now().Add(defaultCacheTTL)
-			entry := cachedBuildResult{
-				result:    flight.result,
-				expiresAt: expiresAt,
+			var entry cachedBuildResult
+			var dEntry dhashCacheEntry
+			if shouldCacheSuccess {
+				entry = cachedBuildResult{
+					result:    flight.result,
+					expiresAt: expiresAt,
+				}
+				dEntry = dhashCacheEntry{
+					dHash:     dHash,
+					result:    flight.result,
+					expiresAt: expiresAt,
+				}
+			} else {
+				// Negative cache for expired CMND (errorCode=24, zero PII): prevents spam re-uploads from burning AI tokens.
+				entry = cachedBuildResult{
+					result:    nil,
+					err:       flight.err,
+					expiresAt: expiresAt,
+				}
+				dEntry = dhashCacheEntry{
+					dHash:     dHash,
+					result:    nil,
+					err:       flight.err,
+					expiresAt: expiresAt,
+				}
 			}
 			s.cache[croppedKey] = entry
 			if sourceKey != "" {
@@ -677,11 +739,7 @@ func (s *Service) runWithOptions(ctx context.Context, imageBytes []byte, opts Ex
 			}
 			if hasDHash {
 				existing := s.dhashByAccount[opts.AccountID]
-				existing = append(existing, dhashCacheEntry{
-					dHash:     dHash,
-					result:    flight.result,
-					expiresAt: expiresAt,
-				})
+				existing = append(existing, dEntry)
 				if len(existing) > 16 {
 					existing = existing[len(existing)-16:]
 				}
@@ -776,12 +834,53 @@ func (s *Service) extractAndBuild(ctx context.Context, prepared entities.Prepare
 	return result, nil
 }
 
+func isDocumentExpiredError(err error) bool {
+	var pErr *PipelineError
+	return errors.As(err, &pErr) && pErr.Code == ErrCodeDocumentExpired
+}
+
+// isLegacyCMNDExtraction detects obvious deprecated Vietnam CMND cards directly from raw headers or 9-digit IDs
+// before field normalization. Full card-type classification rejection (including cmnd_12_front & old_back)
+// is also enforced in BuildCard right after DetectCard.
+func isLegacyCMNDExtraction(raw entities.RawExtraction) bool {
+	if raw.CardTitle != nil {
+		title := strings.ToLower(StripAccents(*raw.CardTitle))
+		if strings.Contains(title, "chung minh") {
+			return true
+		}
+	}
+	rawID := raw.ID
+	if rawID == nil {
+		rawID = raw.IDNumber
+	}
+	if rawID != nil {
+		digits := extractDigitsOnly(*rawID)
+		if len(digits) == 9 {
+			return true
+		}
+	}
+	return false
+}
+
+func extractDigitsOnly(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func guardRawExtraction(raw entities.RawExtraction) error {
 	if !raw.IsIDCard {
 		return NewPipelineError(ErrCodeCardNotFound, "Không tìm thấy giấy tờ tùy thân trong ảnh")
 	}
 	if !raw.AllCornersVisible {
 		return NewPipelineError(ErrCodeCardIncomplete, "Giấy tờ bị thiếu góc, vui lòng chụp đủ 4 góc")
+	}
+	if isLegacyCMNDExtraction(raw) {
+		return NewPipelineError(ErrCodeDocumentExpired, MsgDocumentExpired)
 	}
 	return nil
 }

@@ -91,27 +91,10 @@ func TestHandlerRegister(t *testing.T) {
 			wantStatus: http.StatusBadRequest,
 		},
 		{
-			name: "happy path - legacy 9-digit CMND registration",
-			body: `{"cccd":"123456789", "phone":"0987654321", "full_name":"TRẦN THỊ B", "email":"cmnd9@example.com", "password":"Password123!"}`,
-			setupMock: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(`SELECT account_username, account_email FROM accounts`).
-					WithArgs("123456789", "cmnd9@example.com").
-					WillReturnRows(sqlmock.NewRows([]string{"account_username", "account_email"}))
-
-				mock.ExpectQuery(`SELECT role_id FROM roles WHERE role_code = 'candidate'`).
-					WillReturnRows(sqlmock.NewRows([]string{"role_id"}).AddRow(1))
-
-				mock.ExpectBegin()
-				mock.ExpectQuery(`INSERT INTO accounts`).
-					WithArgs(1, "123456789", "TRẦN THỊ B", sqlmock.AnyArg(), "cmnd9@example.com", "0987654321").
-					WillReturnRows(sqlmock.NewRows([]string{
-						"account_id", "account_role_id", "account_username", "account_full_name",
-						"account_email", "account_phone", "account_status",
-						"account_last_login_at", "account_created_at", "account_updated_at", "version",
-					}).AddRow(2, 1, "123456789", "TRẦN THỊ B", "cmnd9@example.com", "0987654321", "active", nil, time.Now(), time.Now(), 1))
-				mock.ExpectCommit()
-			},
-			wantStatus: http.StatusCreated,
+			name:       "rejected - deprecated 9-digit legacy CMND registration",
+			body:       `{"cccd":"123456789", "phone":"0987654321", "full_name":"TRẦN THỊ B", "email":"cmnd9@example.com", "password":"Password123!"}`,
+			setupMock:  func(mock sqlmock.Sqlmock) {},
+			wantStatus: http.StatusBadRequest,
 		},
 		{
 			name:       "weak password",

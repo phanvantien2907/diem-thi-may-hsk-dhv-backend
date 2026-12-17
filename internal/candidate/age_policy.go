@@ -82,21 +82,23 @@ func ExtractBirthYearFromCCCD12(cccd string) (int, bool) {
 	return centuryBase + yy, true
 }
 
-// CheckGuardianAgeFromID validates that a guardian is at least 18 years old based on their ID number:
+// CheckGuardianAgeFromID validates that a guardian holds a valid 12-digit CCCD and is at least 18 years old:
+//   - 9-digit legacy CMND -> rejected with *GuardianPolicyError ("Giấy tờ này không còn hiệu lực.").
 //   - 12-digit CCCD:
 //     * refYear - birthYear < 18  -> definitely under 18, rejected with *GuardianPolicyError.
 //     * refYear - birthYear == 18 -> borderline year (month/day unknown), allowed with manualCheckRequired=true.
 //     * refYear - birthYear > 18  -> definitely >= 18, allowed with manualCheckRequired=false.
-//   - 9-digit CMND: no birth year encoded -> allowed with manualCheckRequired=true so Admin checks photo.
 func CheckGuardianAgeFromID(idNumber string, refDate time.Time) (bool, error) {
 	clean := strings.TrimSpace(idNumber)
-	if !utils.IsValidCCCDOrCMND(clean) {
+	if utils.IsLegacyCMND9(clean) {
 		return false, &GuardianPolicyError{
-			Message: "Số CCCD/CMND của Người giám hộ phải gồm đúng 9 chữ số hoặc 12 chữ số",
+			Message: utils.MsgDocumentExpired,
 		}
 	}
-	if len(clean) == 9 {
-		return true, nil
+	if !utils.IsValidCCCD12(clean) {
+		return false, &GuardianPolicyError{
+			Message: "Số CCCD/Căn cước của Người giám hộ phải gồm đúng 12 chữ số",
+		}
 	}
 	birthYear, ok := ExtractBirthYearFromCCCD12(clean)
 	if !ok {

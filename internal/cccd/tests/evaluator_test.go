@@ -332,40 +332,31 @@ func TestEvaluator_AddressWithoutProvinceTailIsFlagged(t *testing.T) {
 }
 
 func TestEvaluator_CMND09Front(t *testing.T) {
-	d := mustBuild(t, rawCMNDFront()).Data
-	if d.Type != cccd.CardTypeOld || d.TypeNew != cccd.CardDetailCMND09Front {
-		t.Fatalf("expected (old, cmnd_09_front), got (%s, %s)", d.Type, d.TypeNew)
+	_, err := cccd.BuildCard(rawCMNDFront(), testToday)
+	var pErr *cccd.PipelineError
+	if !errors.As(err, &pErr) || pErr.Code != cccd.ErrCodeDocumentExpired {
+		t.Fatalf("expected ErrCodeDocumentExpired (24) for deprecated 9-digit CMND front, got %v", err)
 	}
-	if d.Sex.Status != cccd.StatusNotPresent || d.DOE.Status != cccd.StatusNotPresent {
-		t.Fatalf("expected sex and doe n/a on CMND 9 front")
-	}
-	if d.ID.Status != cccd.StatusOK || d.Decision != cccd.DecisionAccept {
-		t.Fatalf("expected id ok and decision accept")
+	if pErr.Message != cccd.MsgDocumentExpired {
+		t.Fatalf("expected message %q, got %q", cccd.MsgDocumentExpired, pErr.Message)
 	}
 }
 
 func TestEvaluator_CMNDFrontWithWrongLengthID(t *testing.T) {
-	d := mustBuild(t, rawCMNDFront(func(raw *entities.RawExtraction) {
+	_, err := cccd.BuildCard(rawCMNDFront(func(raw *entities.RawExtraction) {
 		raw.ID = strPtr("1876543")
-	})).Data
-	if d.ID.Status != cccd.StatusInvalid || d.Decision != cccd.DecisionReview {
-		t.Fatalf("expected id invalid and decision review")
+	}), testToday)
+	var pErr *cccd.PipelineError
+	if !errors.As(err, &pErr) || pErr.Code != cccd.ErrCodeDocumentExpired {
+		t.Fatalf("expected ErrCodeDocumentExpired (24) for deprecated CMND front, got %v", err)
 	}
 }
 
 func TestEvaluator_CMNDBack(t *testing.T) {
-	d := mustBuild(t, rawCMNDBack()).Data
-	if d.Type != cccd.CardTypeOldBack || d.TypeNew != cccd.CardDetailOldBack {
-		t.Fatalf("expected (old_back, old_back), got (%s, %s)", d.Type, d.TypeNew)
-	}
-	if d.Ethnicity.Value == nil || *d.Ethnicity.Value != "Kinh" || d.Religion.Value == nil || *d.Religion.Value != "Không" {
-		t.Fatalf("unexpected ethnicity/religion: %v / %v", d.Ethnicity.Value, d.Religion.Value)
-	}
-	if d.IssueDate.Value == nil || *d.IssueDate.Value != "12/06/2012" || d.IssueLoc.Value == nil || *d.IssueLoc.Value != "CA NGHỆ AN" {
-		t.Fatalf("unexpected issue_date/issue_loc")
-	}
-	if d.ID.Status != cccd.StatusNotPresent || d.Decision != cccd.DecisionAccept {
-		t.Fatalf("expected id n/a and decision accept")
+	_, err := cccd.BuildCard(rawCMNDBack(), testToday)
+	var pErr *cccd.PipelineError
+	if !errors.As(err, &pErr) || pErr.Code != cccd.ErrCodeDocumentExpired {
+		t.Fatalf("expected ErrCodeDocumentExpired (24) for deprecated legacy CMND back, got %v", err)
 	}
 }
 
@@ -383,6 +374,9 @@ func TestEvaluator_CCCDBackIsNewBack(t *testing.T) {
 
 func TestEvaluator_IssueDateFutureInvalid(t *testing.T) {
 	d := mustBuild(t, rawCMNDBack(func(raw *entities.RawExtraction) {
+		raw.Ethnicity = nil
+		raw.Religion = nil
+		raw.IssueLoc = nil
 		raw.IssueDate = strPtr("01/01/2031")
 	})).Data
 	if d.IssueDate.Status != cccd.StatusInvalid {
@@ -520,17 +514,11 @@ func TestEvaluator_FieldLabelsAcrossCardTypes(t *testing.T) {
 		t.Fatalf("unexpected labels for CCCD 2014")
 	}
 
-	cmndFront := mustBuild(t, rawCMNDFront()).Data
-	if cmndFront.ID.Label != "Số CMND" ||
-		cmndFront.Home.Label != "Nguyên quán" ||
-		cmndFront.Address.Label != "Nơi ĐKHK thường trú" {
-		t.Fatalf("unexpected labels for CMND front")
+	// Deprecated CMND front & back must be rejected with ErrCodeDocumentExpired (24)
+	if _, err := cccd.BuildCard(rawCMNDFront(), testToday); err == nil {
+		t.Fatalf("expected deprecated CMND front to be rejected")
 	}
-
-	cmndBack := mustBuild(t, rawCMNDBack()).Data
-	if cmndBack.Features.Label != "Dấu vết riêng và dị hình" ||
-		cmndBack.Ethnicity.Label != "Dân tộc" ||
-		cmndBack.Religion.Label != "Tôn giáo" {
-		t.Fatalf("unexpected labels for CMND back")
+	if _, err := cccd.BuildCard(rawCMNDBack(), testToday); err == nil {
+		t.Fatalf("expected deprecated CMND back to be rejected")
 	}
 }

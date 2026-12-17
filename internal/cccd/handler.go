@@ -3,6 +3,7 @@ package cccd
 import (
 	"errors"
 	"io"
+	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -115,7 +116,16 @@ func (h *Handler) Extract(c *gin.Context) {
 	}
 
 	if q.Sync {
-		utils.OK(c, h.svc.ProcessWithOptions(c.Request.Context(), rawBytes, requestID, extractOpts))
+		resp := h.svc.ProcessWithOptions(c.Request.Context(), rawBytes, requestID, extractOpts)
+		if resp.ErrorCode == int(ErrCodeDocumentExpired) {
+			c.JSON(http.StatusUnprocessableEntity, gin.H{
+				"success": false,
+				"msg":     resp.ErrorMessage,
+				"data":    resp,
+			})
+			return
+		}
+		utils.OK(c, resp)
 		return
 	}
 

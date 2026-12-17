@@ -658,18 +658,13 @@ func TestGeminiExtractor_9DigitCMNDAnd12DigitCCCDExhaustiveSchema(t *testing.T) 
 		t.Fatalf("expected nil gender/sex for 9-digit CMND, got sex=%v gender=%v", rawCMND.Sex, rawCMND.Gender)
 	}
 
-	builtCMND, err := cccd.BuildCard(rawCMND, testToday)
-	if err != nil {
-		t.Fatalf("BuildCard for 9-digit CMND failed: %v", err)
+	_, err = cccd.BuildCard(rawCMND, testToday)
+	var pErr *cccd.PipelineError
+	if !errors.As(err, &pErr) || pErr.Code != cccd.ErrCodeDocumentExpired {
+		t.Fatalf("expected ErrCodeDocumentExpired (24) for 9-digit CMND, got %v", err)
 	}
-	if builtCMND.Data.Ethnicity.Value == nil || *builtCMND.Data.Ethnicity.Value != "Kinh" {
-		t.Fatalf("expected Ethnicity='Kinh' preserved on 9-digit CMND, got %+v", builtCMND.Data.Ethnicity)
-	}
-	if builtCMND.Data.Religion.Value == nil || *builtCMND.Data.Religion.Value != "Không" {
-		t.Fatalf("expected Religion='Không' preserved on 9-digit CMND, got %+v", builtCMND.Data.Religion)
-	}
-	if builtCMND.Data.Sex.Value != nil {
-		t.Fatalf("expected nil Sex on 9-digit CMND, got %v", *builtCMND.Data.Sex.Value)
+	if pErr.Message != cccd.MsgDocumentExpired {
+		t.Fatalf("expected message %q, got %q", cccd.MsgDocumentExpired, pErr.Message)
 	}
 
 	// 2. Mock 12-digit CCCD response: includes gender, ethnicity, religion, and address parts

@@ -309,9 +309,10 @@ func TestCheckGuardianAgeFromID_Strict9Or12AndMin18(t *testing.T) {
 		t.Fatalf("expected adult CCCD allowed with manualCheckRequired=false, got manual=%v err=%v", manual, err)
 	}
 
-	// 9-digit CMND -> allowed with manualCheckRequired=true
-	manual, err = CheckGuardianAgeFromID("187654321", ref)
-	if err != nil || !manual {
-		t.Fatalf("expected 9-digit CMND allowed with manualCheckRequired=true, got manual=%v err=%v", manual, err)
+	// 9-digit CMND -> MUST be rejected with expired document message (deprecated effective 01/01/2025)
+	if _, err := CheckGuardianAgeFromID("187654321", ref); err == nil {
+		t.Fatal("expected error for deprecated 9-digit CMND guardian ID")
+	} else if err.Error() != "Giấy tờ này không còn hiệu lực." {
+		t.Fatalf("expected expired document message, got: %v", err)
 	}
 }

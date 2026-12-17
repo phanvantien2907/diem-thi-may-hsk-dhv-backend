@@ -40,8 +40,12 @@ func (h *Handler) Register(c *gin.Context) {
 	req.Email = strings.TrimSpace(req.Email)
 	req.Phone = strings.TrimSpace(req.Phone)
 
+	if utils.IsLegacyCMND9(req.Cccd) {
+		utils.BadRequest(c, utils.MsgDocumentExpired)
+		return
+	}
 	if !request.IsValidIDNumber(req.Cccd) {
-		utils.BadRequest(c, "Số CMND/CCCD không hợp lệ (phải bao gồm đúng 9 hoặc 12 chữ số)")
+		utils.BadRequest(c, "Số CCCD/Căn cước không hợp lệ (phải bao gồm đúng 12 chữ số)")
 		return
 	}
 	if err := utils.Validate.Struct(req); err != nil {

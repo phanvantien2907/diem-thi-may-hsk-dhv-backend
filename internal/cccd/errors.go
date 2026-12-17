@@ -18,7 +18,13 @@ const (
 	ErrCodeExtractionTimeout   ErrorCode = 21 // quá thời gian chờ LLM
 	ErrCodeExtractionBadOutput ErrorCode = 22 // LLM trả JSON sai cấu trúc
 	ErrCodeQuotaExhausted      ErrorCode = 23 // nhà cung cấp LLM hết hạn mức (429 quota)
+	ErrCodeDocumentExpired     ErrorCode = 24 // giấy tờ cũ hết hiệu lực (CMND 9 số / 12 số từ 01/01/2025)
 	ErrCodeInternal            ErrorCode = 99 // lỗi hệ thống
+)
+
+const (
+	MsgDocumentExpired   = "Giấy tờ này không còn hiệu lực."
+	MsgDocumentExpiredEN = "This document is no longer valid."
 )
 
 // PipelineError represents a structured business error with a deterministic ErrorCode.

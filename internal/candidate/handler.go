@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -175,6 +176,12 @@ func (h *Handler) UploadDocument(c *gin.Context) {
 	var req request.UploadDocumentRequestDTO
 	if err := c.ShouldBindJSON(&req); err != nil {
 		utils.BadRequest(c, "Dữ liệu yêu cầu không hợp lệ")
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(req.DocType), "cmnd") ||
+		(strings.EqualFold(strings.TrimSpace(req.DocType), "cccd") && utils.IsLegacyCMND9(strings.TrimSpace(req.DocNumber))) ||
+		(req.Guardian != nil && utils.IsLegacyCMND9(strings.TrimSpace(req.Guardian.IDNumber))) {
+		utils.BadRequest(c, utils.MsgDocumentExpired)
 		return
 	}
 	if err := utils.Validate.Struct(req); err != nil {
